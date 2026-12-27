@@ -288,8 +288,8 @@ def main():
         "totalCores": len(order),
         "upToDate": 0,
         "behind": 0,
-        "frozen": 0,
         "archived": 0,
+        "onlineCores": 0,
         "parityOk": 0,
         "parityMismatch": 0,
     }
@@ -328,10 +328,7 @@ def main():
             if not p.get("date") and up.get("pinDate"):
                 p["date"] = up["pinDate"]
 
-            # Online cores are intentionally frozen to the web commit
             effective_state = up.get("state", "unknown")
-            if is_online and effective_state == "behind":
-                effective_state = "frozen"
             up["effectiveState"] = effective_state
             p["upstream"] = up
 
@@ -364,9 +361,9 @@ def main():
         max_ahead = max(aheads) if aheads else 0
 
         if is_online:
-            headline = "up-to-date" if all(s == "up-to-date" for s in states) else "frozen"
-            summary["frozen" if headline == "frozen" else "upToDate"] += 1
-        elif "archived" in states:
+            summary["onlineCores"] += 1
+
+        if "archived" in states:
             headline = "archived"
             summary["archived"] += 1
         elif "behind" in states:
@@ -400,7 +397,7 @@ def main():
     print(
         f"Generated {args.out}: {summary['totalCores']} cores "
         f"(up-to-date={summary['upToDate']}, behind={summary['behind']}, "
-        f"frozen={summary['frozen']}, archived={summary['archived']}, "
+        f"archived={summary['archived']}, online={summary['onlineCores']}, "
         f"parity={summary['parityOk']}/{summary['parityOk'] + summary['parityMismatch']})"
     )
 
