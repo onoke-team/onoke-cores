@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "_readme": "Pinned upstream commits and patch directories for the Emscripten/WebAssembly cores in web/. Used by scripts/generate-status.py alongside cores.lock.json to render the live status dashboard at games.baske.cl/cores.",
+  "cores": [
+    {
+      "id": "snes9x_online",
+      "name": "Snes9x (salas en línea)",
+      "systems": ["Super Nintendo"],
+      "repo": "https://github.com/libretro/snes9x.git",
+      "commit": "5a40cd5514e63e691e39141d64267798357a1424",
+      "dir": "web/consoles",
+      "patches": ["web/consoles/retroarch.patch", "web/consoles/onoke_net.c", "web/consoles/players.c"]
+    },
+    {
+      "id": "fceumm_online",
+      "name": "FCEUmm (salas en línea)",
+      "systems": ["Nintendo Entertainment System", "Famicom"],
+      "repo": "https://github.com/libretro/libretro-fceumm.git",
+      "commit": "5cd4a43e16a7f3cd35628d481c347a0a98cfdfa2",
+      "dir": "web/consoles",
+      "patches": ["web/consoles/retroarch.patch", "web/consoles/onoke_net.c", "web/consoles/players.c"]
+    },
+    {
+      "id": "genesis_plus_gx_online",
+      "name": "Genesis Plus GX (salas en línea)",
+      "systems": ["Mega Drive", "Sega CD", "Master System", "SG-1000"],
+      "repo": "https://github.com/libretro/Genesis-Plus-GX.git",
+      "commit": "eca60fff0d097150e0d8ec3a160543ca2c31a74a",
+      "dir": "web/consoles",
+      "patches": ["web/consoles/retroarch.patch", "web/consoles/onoke_net.c", "web/consoles/players.c"]
+    },
+    {
+      "id": "mgba_online",
+      "name": "mGBA (Cable Link)",
+      "systems": ["Game Boy Advance", "Game Boy", "Game Boy Color"],
+      "repo": "https://github.com/thenick775/mgba.git",
+      "commit": "86d74811c72a87ac3312b39f6ecca6c3cf97844f",
+      "dir": "web/mgba",
+      "patches": ["web/mgba/mgba.patch"]
+    },
+    {
+      "id": "mupen64plus_next_online",
+      "name": "Mupen64Plus-Next (salas en línea)",
+      "systems": ["Nintendo 64"],
+      "repo": "https://github.com/EmulatorJS/mupen64plus-libretro-nx.git",
+      "commit": "4a3925d2861f17719586dffb178c1dd5339d3a68",
+      "dir": "web/n64",
+      "patches": ["web/n64/core.patch", "web/n64/retroarch.patch", "web/n64/wasm_jit.cpp"]
+    },
+    {
+      "id": "melonds_online",
+      "name": "melonDS (inalámbrico)",
+      "systems": ["Nintendo DS"],
+      "repo": "https://github.com/EmulatorJS/melonDS.git",
+      "commit": "18a057d372783b42d7e297b8731f3c3d673cdcab",
+      "dir": "web/melonds",
+      "patches": ["web/melonds/melonds.patch", "web/melonds/retroarch.patch"]
+    },
+    {
+      "id": "mednafen_psx_hw_online",
+      "name": "Beetle PSX HW (salas en línea)",
+      "systems": ["PlayStation"],
+      "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git",
+      "commit": "779b8942761ae6a1d5857e480325ddaf80ed06d7",
+      "dir": "web/ps1",
+      "patches": ["web/ps1/beetle.patch", "web/ps1/retroarch.patch", "web/ps1/wasm_jit.cpp"]
+    },
+    {
+      "id": "fbneo_online",
+      "name": "FinalBurn Neo (salas en línea)",
+      "systems": ["Arcade", "Neo Geo", "CPS1", "CPS2", "CPS3"],
+      "repo": "https://github.com/EmulatorJS/FBNeo.git",
+      "commit": "dedd04f2de6423970e18a586991f87812034dc4f",
+      "dir": "web/arcade",
+      "patches": ["web/arcade/fbneo_neogeo.patch", "web/arcade/retroarch.patch", "web/arcade/onoke_net.c"]
+    },
+    {
+      "id": "flycast",
+      "name": "Flycast",
+      "systems": ["Dreamcast", "Naomi", "Atomiswave"],
+      "repo": "https://github.com/flyinghead/flycast.git",
+      "commit": "2c48c01",
+      "dir": "web/flycast",
+      "patches": ["web/flycast/patch-onoke.py", "web/flycast/patch-retroarch.py", "web/flycast/onoke_stubs.c"],
+      "note": "SH4-to-WebAssembly JIT (flycast-wasm 16e9c7b)"
+    },
+    {
+      "id": "ppsspp",
+      "name": "PPSSPP",
+      "systems": ["PlayStation Portable"],
+      "repo": "https://github.com/EmulatorJS/ppsspp.git",
+      "commit": "fa917eb",
+      "dir": "web/ppsspp",
+      "patches": ["web/ppsspp/ppsspp.patch", "web/ppsspp/retroarch.patch", "web/ppsspp/WasmJit.cpp"],
+      "note": "MIPS-to-WebAssembly JIT"
+    },
+    {
+      "id": "mame2003_web",
+      "name": "MAME 2003",
+      "systems": ["Arcade"],
+      "repo": "https://github.com/libretro/mame2003-libretro.git",
+      "commit": "6db8b53904ec210b09f998b9e2299d650c6d7614",
+      "dir": "web/arcade",
+      "patches": ["web/arcade/mame2003.patch", "web/arcade/retroarch.patch", "web/arcade/onoke_net.c"]
+    },
+    {
+      "id": "mame2003_plus_web",
+      "name": "MAME 2003-Plus",
+      "systems": ["Arcade"],
+      "repo": "https://github.com/EmulatorJS/mame2003-plus-libretro.git",
+      "commit": "3a72dae33dfae65871158f03dbc1e849d74b4060",
+      "dir": "web/arcade",
+      "patches": ["web/arcade/mame2003_plus.patch", "web/arcade/retroarch.patch", "web/arcade/onoke_net.c"]
+    },
+    {
+      "id": "fbalpha2012_cps2_web",
+      "name": "FBAlpha 2012 CPS2",
+      "systems": ["CPS2", "Arcade"],
+      "repo": "https://github.com/EmulatorJS/fbalpha2012_cps2.git",
+      "commit": "3fb5b89d2ab719e45e814e1ad0b5ff721bffdff2",
+      "dir": "web/arcade",
+      "patches": ["web/arcade/fbalpha2012_cps2.patch", "web/arcade/retroarch.patch", "web/arcade/onoke_net.c"]
+    }
+  ]
+}

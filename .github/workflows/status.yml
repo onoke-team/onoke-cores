@@ -1,0 +1,40 @@
+# Generates status.json (upstream commits, patches, and release status for every native
+# and web core) and publishes it to the orphan `status` branch so https://games.baske.cl/cores
+# can fetch a single cached JSON without hitting GitHub API rate limits.
+name: status
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  push:
+    branches: [main]
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-status:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate status.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/generate-status.py --out /tmp/status.json
+
+      - name: Publish to status branch
+        run: |
+          mkdir -p /tmp/status-branch
+          cp /tmp/status.json /tmp/status-branch/status.json
+          cd /tmp/status-branch
+          git init -b status
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add status.json
+          git commit -m "chore: update cores status.json"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git push --force origin status
