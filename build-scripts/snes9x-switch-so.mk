@@ -27,14 +27,14 @@ PARTIAL := libretro/$(NAME)_libretro_libnx.a
 
 LRC := libretro/libretro-common
 
-EXTRA_SRCS := \
+EXTRA_SRCS := $(wildcard \
   $(LRC)/streams/file_stream.c \
   $(LRC)/streams/file_stream_transforms.c \
   $(LRC)/vfs/vfs_implementation.c \
   $(LRC)/file/file_path.c \
   $(LRC)/file/file_path_io.c \
   $(LRC)/compat/compat_strl.c \
-  $(LRC)/encodings/encoding_utf.c
+  $(LRC)/encodings/encoding_utf.c)
 
 EXTRA_OBJS := $(EXTRA_SRCS:.c=.o)
 
