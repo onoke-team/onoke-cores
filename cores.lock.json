@@ -510,7 +510,51 @@
       "systems": [
         "Nintendo 3DS"
       ],
-      "note": "The active successor to Citra, which was discontinued in March 2024. Upstream has no Switch target at all, which is why the console gets Citra instead.",
+      "note": "The active successor to Citra, which was discontinued in March 2024. Uses dual-alias RW+RX Horizon JIT and Cortex-A57 optimizations on Switch.",
+      "switch": {
+        "origin": "source",
+        "status": "untested",
+        "note": "Azahar 303e667 ported to Switch with libnx dual-alias RW+RX JIT (oaknut + dynarmic + PICA200 shader JIT), ARM64 VFP/ASIMD optimizations, Disable Right Eye Rendering, FP16 fragment shaders, and async OpenGL shaders.",
+        "repo": "https://github.com/azahar-emu/azahar.git",
+        "commit": "303e667317e0835d6725b4bbde7d26685005edc0",
+        "date": "2026-12-26",
+        "dir": "extern/azahar",
+        "patches": [
+          "patches/azahar/windows-quiet-logging.patch",
+          "patches/azahar/async-shaders.patch",
+          "patches/azahar/local-changes.patch"
+        ],
+        "submodules_recursive": true,
+        "submodules": [
+          {
+            "dir": "externals/oaknut",
+            "commit": "6b1d57ea7ed4882d32a91eeaa6557b0ecb4da152",
+            "patch": "patches/azahar/oaknut.patch"
+          },
+          {
+            "dir": "externals/dynarmic",
+            "commit": "a46601580d5512d324104f985b5f0209dc980ddc",
+            "patch": "patches/azahar/dynarmic-switch.patch"
+          },
+          {
+            "dir": "externals/boost",
+            "commit": "6a85c3100499e886e11c87a5c2109eedacea0a61",
+            "patch": "patches/azahar/boost.patch"
+          },
+          {
+            "dir": "externals/cryptopp",
+            "commit": "8d92d788421483a43e09acf1cd4a2861cb2b8cab",
+            "patch": "patches/azahar/cryptopp.patch"
+          },
+          {
+            "dir": "externals/libressl",
+            "commit": "88b8e41b71099fabc57813bc06d8bc1aba050a19",
+            "patch": "patches/azahar/libressl.patch"
+          }
+        ],
+        "recipe": "./build-azahar.sh",
+        "output": "azahar_libretro.so"
+      },
       "windows": {
         "origin": "source",
         "repo": "https://github.com/azahar-emu/azahar.git",

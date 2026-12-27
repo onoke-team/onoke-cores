@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 2a6dcb9..1bc526a 100644
+index bee4155..a0bf4a8 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -451,6 +451,40 @@ elseif (WIN32)
+@@ -489,6 +489,40 @@ elseif (WIN32)
      endif()
  elseif (CMAKE_SYSTEM_NAME MATCHES "^(Linux|kFreeBSD|GNU|SunOS)$")
      set(PLATFORM_LIBRARIES rt)
@@ -44,7 +44,7 @@ index 2a6dcb9..1bc526a 100644
  
  # Setup a custom clang-format target (if clang-format can be found) that will run
 diff --git a/externals/CMakeLists.txt b/externals/CMakeLists.txt
-index a63ee57..0c4e7df 100644
+index 50dd278..f5a5409 100644
 --- a/externals/CMakeLists.txt
 +++ b/externals/CMakeLists.txt
 @@ -46,6 +46,15 @@ else()
@@ -357,6 +357,192 @@ index 0000000..de1da0c
 +    } while (r < min);
 +    return r % upper_bound;
 +}
+diff --git a/externals/switch-compat/src/oaknut_switch_jit.cpp b/externals/switch-compat/src/oaknut_switch_jit.cpp
+new file mode 100644
+index 0000000..f010be2
+--- /dev/null
++++ b/externals/switch-compat/src/oaknut_switch_jit.cpp
+@@ -0,0 +1,180 @@
++// Dual-alias W^X JIT allocator for Nintendo Switch (Horizon OS / libnx).
++//
++// Kept in a standalone .cpp file so <switch.h> (whose BIT(n) macro and u128 typedef
++// collide with oaknut's ARM64 BIT instruction and dynarmic's u128) never leaks into
++// C++ JIT headers.
++//
++// Dynarmic's arm64 return_to_dispatcher calls GetOrEmit() reentrantly while still on
++// the RX code cache's call stack, so flipping a single alias between Perm_Rw and
++// Perm_Rx fails on Horizon with rc=0xd401 (InvalidCurrentMemoryState). Instead we hold
++// TWO permanent views onto the same physical pages:
++//   - wptr: permanently RW (instructions emitted here)
++//   - xptr: permanently RX (instructions executed here)
++// Zero svcSetProcessMemoryPermission syscalls at runtime; only targeted per-block
++// armDCacheFlush(wptr + off, size) + armICacheInvalidate(xptr + off, size).
++
++#include <switch.h>
++
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++
++struct OaknutNxJit {
++    Jit jit{};
++    void* wptr = nullptr;
++    void* xptr = nullptr;
++    std::size_t size = 0;
++    bool dual_view = false;
++    bool extra_rw_mapped = false;
++    VirtmemReservation* rw_rv = nullptr;
++};
++
++extern "C" {
++
++OaknutNxJit* oaknut_nx_jit_create(std::size_t size, void** out_wptr, void** out_xptr) {
++    if (size == 0) {
++        size = 0x1000;
++    }
++    size = (size + 0xFFFu) & ~std::size_t{0xFFFu};
++
++    auto* j = static_cast<OaknutNxJit*>(std::calloc(1, sizeof(OaknutNxJit)));
++    if (!j) {
++        return nullptr;
++    }
++    j->size = size;
++
++    Result rc = jitCreate(&j->jit, size);
++    if (R_FAILED(rc)) {
++        std::printf("[JIT] jitCreate(%zu) FALLO rc=0x%x\n", size, rc);
++        std::free(j);
++        return nullptr;
++    }
++
++    // Ensure the executable alias is mapped and Perm_Rx right away.
++    rc = jitTransitionToExecutable(&j->jit);
++    if (R_FAILED(rc)) {
++        std::printf("[JIT] jitTransitionToExecutable inicial FALLO rc=0x%x\n", rc);
++        jitClose(&j->jit);
++        std::free(j);
++        return nullptr;
++    }
++
++    j->xptr = j->jit.rx_addr;
++
++    static bool logged_small = false;
++    const bool log_this = (size >= 1024 * 1024) || !logged_small;
++    if (size < 1024 * 1024) {
++        logged_small = true;
++    }
++
++    if (j->jit.type == JitType_JitMemory && j->jit.rw_addr != nullptr &&
++        j->jit.rw_addr != j->jit.rx_addr) {
++        // Tier 1: Horizon FW 5.0+ / Atmosphere native JitMemory dual-view (RW + RX).
++        j->wptr = j->jit.rw_addr;
++        j->dual_view = true;
++        if (log_this) {
++            std::printf("[JIT] dual-view JitMemory rw=%p rx=%p (%zu bytes)\n",
++                        j->wptr, j->xptr, j->size);
++        }
++    } else {
++        // Tier 2: JitType_CodeMemory — create a permanent RW mirror of rx_addr via
++        // svcMapProcessMemory (same technique Flycast uses in libnx_vmem.cpp).
++        virtmemLock();
++        void* ptr_rw = virtmemFindAslr(size, 0);
++        Result map_rc = 1;
++        if (ptr_rw != nullptr) {
++            map_rc = svcMapProcessMemory(ptr_rw, envGetOwnProcessHandle(),
++                                         reinterpret_cast<u64>(j->xptr), size);
++            if (R_SUCCEEDED(map_rc)) {
++                j->rw_rv = virtmemAddReservation(ptr_rw, size);
++            }
++        }
++        virtmemUnlock();
++
++        if (R_SUCCEEDED(map_rc) && ptr_rw != nullptr) {
++            j->wptr = ptr_rw;
++            j->dual_view = true;
++            j->extra_rw_mapped = true;
++            if (log_this) {
++                std::printf("[JIT] dual-view CodeMemory+MapProcessMemory rw=%p rx=%p (%zu bytes)\n",
++                            j->wptr, j->xptr, j->size);
++            }
++        } else {
++            // Tier 3 fallback: single-view toggle through libnx jitTransition*.
++            j->wptr = j->jit.rw_addr ? j->jit.rw_addr : j->jit.src_addr;
++            j->dual_view = false;
++            std::printf("[JIT] WARN dual-view fallback (map_rc=0x%x) rw=%p rx=%p (%zu bytes)\n",
++                        map_rc, j->wptr, j->xptr, j->size);
++        }
++    }
++
++    *out_wptr = j->wptr;
++    *out_xptr = j->xptr;
++    return j;
++}
++
++void oaknut_nx_jit_destroy(OaknutNxJit* j) {
++    if (!j) {
++        return;
++    }
++    if (j->extra_rw_mapped && j->wptr != nullptr) {
++        virtmemLock();
++        svcUnmapProcessMemory(j->wptr, envGetOwnProcessHandle(),
++                              reinterpret_cast<u64>(j->xptr), j->size);
++        if (j->rw_rv != nullptr) {
++            virtmemRemoveReservation(j->rw_rv);
++        }
++        virtmemUnlock();
++    }
++    jitClose(&j->jit);
++    std::free(j);
++}
++
++void oaknut_nx_jit_protect(OaknutNxJit* j) {
++    if (!j || j->dual_view) {
++        return;
++    }
++    Result rc = jitTransitionToExecutable(&j->jit);
++    if (R_FAILED(rc)) {
++        static bool warned = false;
++        if (!warned) {
++            warned = true;
++            std::printf("[JIT] jitTransitionToExecutable FALLO rc=0x%x\n", rc);
++        }
++    }
++}
++
++void oaknut_nx_jit_unprotect(OaknutNxJit* j) {
++    if (!j || j->dual_view) {
++        return;
++    }
++    Result rc = jitTransitionToWritable(&j->jit);
++    if (R_FAILED(rc)) {
++        static bool warned = false;
++        if (!warned) {
++            warned = true;
++            std::printf("[JIT] jitTransitionToWritable FALLO rc=0x%x\n", rc);
++        }
++    }
++}
++
++void oaknut_nx_jit_invalidate(OaknutNxJit* j, void* xaddr, std::size_t size) {
++    if (!j || !xaddr || size == 0) {
++        return;
++    }
++    const std::ptrdiff_t off =
++        static_cast<const char*>(xaddr) - static_cast<const char*>(j->xptr);
++    if (off >= 0 && static_cast<std::size_t>(off) < j->size) {
++        if (static_cast<std::size_t>(off) + size > j->size) {
++            size = j->size - static_cast<std::size_t>(off);
++        }
++        armDCacheFlush(static_cast<char*>(j->wptr) + off, size);
++        armICacheInvalidate(xaddr, size);
++    } else {
++        armDCacheFlush(j->wptr, j->size);
++        armICacheInvalidate(j->xptr, j->size);
++    }
++}
++
++} // extern "C"
 diff --git a/externals/switch-compat/src/posix_switch.cpp b/externals/switch-compat/src/posix_switch.cpp
 new file mode 100644
 index 0000000..becddc3
@@ -430,49 +616,124 @@ index 0000000..becddc3
 +
 +}   // extern "C"
 diff --git a/src/citra_libretro/CMakeLists.txt b/src/citra_libretro/CMakeLists.txt
-index e28f994..c2732d8 100644
+index 5a589f3..ffb87a8 100644
 --- a/src/citra_libretro/CMakeLists.txt
 +++ b/src/citra_libretro/CMakeLists.txt
-@@ -13,7 +13,9 @@ add_library(citra_libretro_common OBJECT
-         environment.cpp
-         environment.h
-         core_settings.cpp
--        core_settings.h)
-+        core_settings.h
+@@ -16,7 +16,10 @@ add_library(citra_libretro_common OBJECT
+         core_settings.h
+         libretro_views.h
+         video_views.cpp
+-        video_views.h)
++        video_views.h
 +        $<$<STREQUAL:${CMAKE_SYSTEM_NAME},NintendoSwitch>:
-+            ${CMAKE_SOURCE_DIR}/externals/switch-compat/src/posix_switch.cpp>)
++            ${CMAKE_SOURCE_DIR}/externals/switch-compat/src/posix_switch.cpp
++            ${CMAKE_SOURCE_DIR}/externals/switch-compat/src/oaknut_switch_jit.cpp>)
  
  target_compile_definitions(citra_libretro_common PRIVATE HAVE_LIBRETRO)
  target_link_libraries(citra_libretro_common PRIVATE citra_common citra_core video_core libretro tsl::robin_map)
-diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
-index 8a65f9d..a0372a5 100644
---- a/src/citra_libretro/citra_libretro.cpp
-+++ b/src/citra_libretro/citra_libretro.cpp
-@@ -56,7 +56,23 @@
+diff --git a/src/citra_libretro/core_settings.cpp b/src/citra_libretro/core_settings.cpp
+index c3061d2..60a160d 100644
+--- a/src/citra_libretro/core_settings.cpp
++++ b/src/citra_libretro/core_settings.cpp
+@@ -68,6 +68,8 @@ static constexpr const char* texture_filter = citra_setting(BaseKeys::texture_fi
+ static constexpr const char* texture_sampling = citra_setting(BaseKeys::texture_sampling);
+ static constexpr const char* custom_textures = citra_setting(BaseKeys::custom_textures);
+ static constexpr const char* dump_textures = citra_setting(BaseKeys::dump_textures);
++static constexpr const char* disable_right_eye_render =
++    citra_setting(BaseKeys::disable_right_eye_render);
+ } // namespace graphics
  
- class CitraLibRetro {
- public:
--    CitraLibRetro() : log_filter(Common::Log::Level::Debug) {}
-+    // baske: upstream had this at Level::Debug -- the noisiest setting there is, logging
-+    // every single line down to Trace-adjacent detail. Service.SRV and Service.APT are
-+    // polled continuously as part of ordinary 3DS OS behavior (checking service handles,
-+    // applet utility calls), dozens of times per SECOND, and each one gets logged as a
-+    // "(STUBBED)" reminder for whoever implements that service -- not because anything is
-+    // actually wrong. At Debug they flooded a PC console window unreadable; on a real
-+    // console, where every LOG_* call this project's own crash-log discipline relies on
-+    // still has to format the message and write it (to core.log, or over nxlink), that
-+    // volume costs real time on every single frame, not just screen space.
-+    //
-+    // Info is the library's own sane default (Common::Log::Filter's constructor); only
-+    // these two known-chatty classes are pushed to Error specifically, rather than
-+    // lowering the global level further and risking losing something useful elsewhere.
-+    CitraLibRetro() : log_filter(Common::Log::Level::Info) {
-+        log_filter.SetClassLevel(Common::Log::Class::Service_SRV, Common::Log::Level::Error);
-+        log_filter.SetClassLevel(Common::Log::Class::Service_APT, Common::Log::Level::Error);
-+    }
+ namespace layout {
+@@ -215,7 +217,11 @@ static constexpr retro_core_option_v2_definition option_definitions[] = {
+             { "Old 3DS", "Original 3DS" },
+             { nullptr, nullptr }
+         },
++#ifdef __SWITCH__
++        "Old 3DS"
++#else
+         "New 3DS"
++#endif
+     },
+     {
+         config::system::region_value,
+@@ -364,7 +370,11 @@ static constexpr retro_core_option_v2_definition option_definitions[] = {
+             { config::disabled, "Disabled" },
+             { nullptr, nullptr }
+         },
++#ifdef __SWITCH__
++        config::disabled
++#else
+         config::enabled
++#endif
+     },
+     {
+         config::graphics::shaders_fast_precision,
+@@ -489,6 +499,25 @@ static constexpr retro_core_option_v2_definition option_definitions[] = {
+         },
+         config::disabled
+     },
++    {
++        config::graphics::disable_right_eye_render,
++        "Disable Right Eye Rendering",
++        "Disable Right Eye",
++        "Skip right-eye 3D rendering for a large GPU speedup in 2D mode. "
++        "May cause flicker in a few games.",
++        nullptr,
++        config::category::graphics,
++        {
++            { config::enabled, "Enabled" },
++            { config::disabled, "Disabled" },
++            { nullptr, nullptr }
++        },
++#ifdef __SWITCH__
++        config::enabled
++#else
++        config::disabled
++#endif
++    },
  
-     Common::Log::Filter log_filter;
-     std::unique_ptr<EmuWindow_LibRetro> emu_window;
+     // Layout Category
+     {
+@@ -971,7 +1000,11 @@ static Service::CFG::SystemLanguage GetLanguageValue(const std::string& name) {
+ 
+ static void ParseSystemOptions(void) {
+     Settings::values.is_new_3ds =
++#ifdef __SWITCH__
++        LibRetro::FetchVariable(config::system::is_new_3ds, "Old 3DS") == "New 3DS";
++#else
+         LibRetro::FetchVariable(config::system::is_new_3ds, "New 3DS") == "New 3DS";
++#endif
+ 
+     Settings::values.region_value =
+         GetRegionValue(LibRetro::FetchVariable(config::system::region_value, "Auto"));
+@@ -1059,7 +1092,11 @@ static void ParseGraphicsOptions(void) {
+ #endif
+ 
+     Settings::values.shaders_accurate_mul =
++#ifdef __SWITCH__
++        LibRetro::FetchVariable(config::graphics::shaders_accurate_mul, config::disabled) ==
++#else
+         LibRetro::FetchVariable(config::graphics::shaders_accurate_mul, config::enabled) ==
++#endif
+         config::enabled;
+ 
+     Settings::values.shaders_fast_precision =
+@@ -1084,6 +1121,15 @@ static void ParseGraphicsOptions(void) {
+ 
+     Settings::values.dump_textures = LibRetro::FetchVariable(config::graphics::dump_textures,
+                                                              config::disabled) == config::enabled;
++
++    Settings::values.disable_right_eye_render =
++        LibRetro::FetchVariable(config::graphics::disable_right_eye_render,
++#ifdef __SWITCH__
++                                config::enabled
++#else
++                                config::disabled
++#endif
++                                ) == config::enabled;
+ }
+ 
+ static Settings::LayoutOption GetLayoutOption(const std::string& name) {
 diff --git a/src/common/aarch64/cpu_detect.cpp b/src/common/aarch64/cpu_detect.cpp
 index e98fc32..00509c0 100644
 --- a/src/common/aarch64/cpu_detect.cpp
@@ -511,18 +772,12 @@ index e98fc32..00509c0 100644
  #else
      caps.cpu_string = GetCPUString();
  
-diff --git a/src/common/dynamic_library/dynamic_library.cpp b/src/common/dynamic_library/dynamic_library.cpp
-index ba9d327..ce5a8fa 100644
---- a/src/common/dynamic_library/dynamic_library.cpp
-+++ b/src/common/dynamic_library/dynamic_library.cpp
-@@ -3,9 +3,13 @@
- // Refer to the license.txt file included.
- 
+diff --git a/src/common/dynamic_library.cpp b/src/common/dynamic_library.cpp
+index 6ca1bc5..79a21df 100644
+--- a/src/common/dynamic_library.cpp
++++ b/src/common/dynamic_library.cpp
+@@ -5,7 +5,7 @@
  #include <fmt/format.h>
-+// baske: on the Switch there is NO dynamic linker and newlib has no <dlfcn.h>. This class
-+// is only used by the optional codec loaders and the non-libretro frontends -- none of
-+// which is part of this core -- so it is enough for Load() to fail cleanly, same as any
-+// platform where a given codec's shared library just is not installed.
  #if defined(_WIN32)
  #include <windows.h>
 -#else
@@ -530,7 +785,7 @@ index ba9d327..ce5a8fa 100644
  #include <dlfcn.h>
  #endif
  #include "dynamic_library.h"
-@@ -25,7 +29,7 @@ DynamicLibrary::~DynamicLibrary() {
+@@ -25,7 +25,7 @@ DynamicLibrary::~DynamicLibrary() {
      if (handle) {
  #if defined(_WIN32)
          FreeLibrary(reinterpret_cast<HMODULE>(handle));
@@ -539,29 +794,28 @@ index ba9d327..ce5a8fa 100644
          dlclose(handle);
  #endif // defined(_WIN32)
          handle = nullptr;
-@@ -47,6 +51,11 @@ bool DynamicLibrary::Load(std::string_view filename) {
+@@ -47,6 +47,10 @@ bool DynamicLibrary::Load(std::string_view filename) {
          load_error = message;
          return false;
      }
 +#elif defined(__SWITCH__)
-+    // baske: with no dynamic linker there is nothing to load.
 +    handle = nullptr;
 +    load_error = "dynamic loading is not available on the Switch";
 +    return false;
  #else
      handle = dlopen(filename.data(), RTLD_LAZY);
      if (!handle) {
-@@ -60,6 +69,8 @@ bool DynamicLibrary::Load(std::string_view filename) {
+@@ -60,6 +64,8 @@ bool DynamicLibrary::Load(std::string_view filename) {
  void* DynamicLibrary::GetRawSymbol(std::string_view name) const {
  #if defined(_WIN32)
      return reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(handle), name.data()));
 +#elif defined(__SWITCH__)
-+    return nullptr;   // baske: there is never a handle, see Load()
++    return nullptr;
  #else
      return dlsym(handle, name.data());
  #endif // defined(_WIN32)
 diff --git a/src/common/error.cpp b/src/common/error.cpp
-index b6ed9e4..82e06b5 100644
+index 45683c9..4cbad81 100644
 --- a/src/common/error.cpp
 +++ b/src/common/error.cpp
 @@ -34,7 +34,16 @@ std::string NativeErrorToString(int e) {
@@ -583,7 +837,7 @@ index b6ed9e4..82e06b5 100644
      // Thread safe (GNU-specific)
      const char* str = strerror_r(e, err_str, sizeof(err_str));
 diff --git a/src/common/thread.cpp b/src/common/thread.cpp
-index 68004a6..4a3327c 100644
+index cad2108..f741076 100644
 --- a/src/common/thread.cpp
 +++ b/src/common/thread.cpp
 @@ -58,6 +58,16 @@ void SetCurrentThreadPriority(ThreadPriority new_priority) {
@@ -616,64 +870,28 @@ index 68004a6..4a3327c 100644
  #elif defined(__Bitrig__) || defined(__DragonFly__) || defined(__FreeBSD__) || defined(__OpenBSD__)
      pthread_set_name_np(pthread_self(), name);
 diff --git a/src/core/arm/dynarmic/arm_dynarmic.cpp b/src/core/arm/dynarmic/arm_dynarmic.cpp
-index 7453326..1cc54cd 100644
+index cacb96d..baf7466 100644
 --- a/src/core/arm/dynarmic/arm_dynarmic.cpp
 +++ b/src/core/arm/dynarmic/arm_dynarmic.cpp
-@@ -363,6 +363,18 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
+@@ -366,6 +366,16 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
      if (current_page_table) {
          config.page_table = &current_page_table->GetPointerArray();
      }
 +#ifdef __SWITCH__
-+    // baske: dynarmic's default is 128 MiB of code cache PER JIT, and one gets made per
-+    // page table (per emulated process) on top of one per ARM11 core -- half a gigabyte of
-+    // heap this console does not have, plus as much again of code region for the
-+    // executable alias. Worse than the memory: on Horizon no page is writable and
-+    // executable at once, so oaknut::CodeBlock flips the WHOLE block's permission with
-+    // svcSetProcessMemoryPermission before and after emitting each basic block (see
-+    // code_block.hpp) -- a cost proportional to size, 32768 pages every time at the
-+    // default. 32 MiB is plenty for the 3DS: dynarmic only flushes the cache when less
-+    // than 1 MiB is left in it.
++    // 32 MiB per JIT fits Switch RAM cleanly; enable fast ARM64 VFP/ASIMD
++    // optimizations (Cortex-A57 has hardware FMA, so keep FMA fused).
 +    config.code_cache_size = 32 * 1024 * 1024;
++    config.always_little_endian = true;
++    config.unsafe_optimizations = true;
++    config.optimizations |= Dynarmic::OptimizationFlag::Unsafe_InaccurateNaN |
++                            Dynarmic::OptimizationFlag::Unsafe_ReducedErrorFP |
++                            Dynarmic::OptimizationFlag::Unsafe_IgnoreStandardFPCRValue;
 +#endif
      config.coprocessors[15] = std::make_shared<DynarmicCP15>(cp15_state);
      config.define_unpredictable_behaviour = true;
  
-diff --git a/src/core/core.cpp b/src/core/core.cpp
-index bd148e4..aa12058 100644
---- a/src/core/core.cpp
-+++ b/src/core/core.cpp
-@@ -2,6 +2,7 @@
- // Licensed under GPLv2 or any later version
- // Refer to the license.txt file included.
- 
-+#include <cstdio>
- #include <stdexcept>
- #include <utility>
- #include <boost/serialization/array.hpp>
-@@ -243,7 +244,10 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
-             PrepareReschedule();
-         } else {
-             if (tight_loop) {
-+                printf("[baske] RunLoop: a punto de llamar a Run() (catch-up), core=%u ptr=%p\n",
-+                       current_core_to_execute->GetID(), (void*)current_core_to_execute);
-                 current_core_to_execute->Run();
-+                printf("[baske] RunLoop: Run() (catch-up) volvio OK\n");
-             } else {
-                 current_core_to_execute->Step();
-             }
-@@ -279,7 +283,10 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
-                 // In the rare case the break flag is set (due to exception thrown)
-                 // there is probably no need to adjust the timer accordingly.
-                 if (tight_loop) {
-+                    printf("[baske] RunLoop: a punto de llamar a Run() (normal), core=%u ptr=%p\n",
-+                           cpu_core->GetID(), (void*)cpu_core.get());
-                     cpu_core->Run();
-+                    printf("[baske] RunLoop: Run() (normal) volvio OK\n");
-                 } else {
-                     cpu_core->Step();
-                 }
 diff --git a/src/core/hle/service/soc/soc_u.cpp b/src/core/hle/service/soc/soc_u.cpp
-index f694b56..3d91082 100644
+index 8b24714..b7ee059 100644
 --- a/src/core/hle/service/soc/soc_u.cpp
 +++ b/src/core/hle/service/soc/soc_u.cpp
 @@ -38,7 +38,11 @@
@@ -688,7 +906,7 @@ index f694b56..3d91082 100644
  #include <netdb.h>
  #include <netinet/in.h>
  #include <netinet/tcp.h>
-@@ -2334,9 +2338,14 @@ std::optional<SOC_U::InterfaceInfo> SOC_U::GetDefaultInterfaceInfo() {
+@@ -2354,9 +2358,14 @@ std::optional<SOC_U::InterfaceInfo> SOC_U::GetDefaultInterfaceInfo() {
              break;
          }
      }
@@ -705,7 +923,7 @@ index f694b56..3d91082 100644
      struct ifaddrs* ifa;
      if (getifaddrs(&ifaddr) == -1) {
 diff --git a/src/network/artic_base/artic_base_client.cpp b/src/network/artic_base/artic_base_client.cpp
-index f624944..eb5be60 100644
+index e51d0f7..69c1448 100644
 --- a/src/network/artic_base/artic_base_client.cpp
 +++ b/src/network/artic_base/artic_base_client.cpp
 @@ -19,7 +19,11 @@
@@ -720,3 +938,16 @@ index f624944..eb5be60 100644
  #include <netdb.h>
  #include <netinet/in.h>
  #include <netinet/tcp.h>
+diff --git a/src/video_core/shader/shader_jit_a64_compiler.cpp b/src/video_core/shader/shader_jit_a64_compiler.cpp
+index bdc0f85..ffb15c5 100644
+--- a/src/video_core/shader/shader_jit_a64_compiler.cpp
++++ b/src/video_core/shader/shader_jit_a64_compiler.cpp
+@@ -1054,7 +1054,7 @@ void JitShader::Compile(const std::array<u32, MAX_PROGRAM_CODE_LENGTH>* program_
+                                                 program_offset);
+ 
+     // Copy to executable memory
+-    std::memcpy(code_mem->ptr(), code_vec.data(), code_vec.size() * sizeof(u32));
++    std::memcpy(code_mem->wptr(), code_vec.data(), code_vec.size() * sizeof(u32));
+ 
+     // Memory is ready to execute
+     code_mem->protect();

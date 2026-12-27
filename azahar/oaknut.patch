@@ -1,176 +1,93 @@
 diff --git a/include/oaknut/code_block.hpp b/include/oaknut/code_block.hpp
-index bfa87d9..4c8a23f 100644
+index bfa87d9..ad41574 100644
 --- a/include/oaknut/code_block.hpp
 +++ b/include/oaknut/code_block.hpp
-@@ -17,6 +17,36 @@
+@@ -17,6 +17,18 @@
  #    include <pthread.h>
  #    include <sys/mman.h>
  #    include <unistd.h>
 +#elif defined(__SWITCH__)
-+// baske: Horizon's kernel enforces W^X -- no memory is ever writable and executable at
-+// once -- and newlib carries no <sys/mman.h> either. The way out is ONE alias mapped
-+// through svcMapProcessCodeMemory, with its permission flipped between Perm_Rw and
-+// Perm_Rx. That fits this class exactly, because the caller already brackets every write
-+// with unprotect()/protect() (see dynarmic's backend/arm64/address_space.cpp) -- the same
-+// mechanism melonDS's own JIT uses on this console.
-+//
-+// The libnx functions are declared BY HAND instead of #include <switch.h>: that header's
-+// BIT(n) macro shadows oaknut's own ARM64 BIT instruction, and its u128 typedef collides
-+// with dynarmic's. Signatures come straight from libnx's kernel/svc.h, virtmem.h, env.h.
-+#    include <cstdlib>
++// Dual-alias W^X JIT implemented in externals/switch-compat/src/oaknut_switch_jit.cpp
++// so <switch.h> (whose BIT(n) macro and u128 typedef collide with oaknut/dynarmic) stays
++// isolated from C++ JIT headers.
++struct OaknutNxJit;
 +extern "C" {
-+struct VirtmemReservation;
-+unsigned int svcMapProcessCodeMemory(unsigned int proc, unsigned long dst, unsigned long src, unsigned long size);
-+unsigned int svcUnmapProcessCodeMemory(unsigned int proc, unsigned long dst, unsigned long src, unsigned long size);
-+unsigned int svcSetProcessMemoryPermission(unsigned int proc, unsigned long addr, unsigned long size, unsigned int perm);
-+unsigned int envGetOwnProcessHandle(void);
-+void virtmemLock(void);
-+void virtmemUnlock(void);
-+void* virtmemFindCodeMemory(std::size_t size, std::size_t guard_size);
-+struct VirtmemReservation* virtmemAddReservation(void* mem, std::size_t size);
-+void virtmemRemoveReservation(struct VirtmemReservation* rv);
-+void armDCacheFlush(void* addr, std::size_t size);
-+void armICacheInvalidate(void* addr, std::size_t size);
++OaknutNxJit* oaknut_nx_jit_create(std::size_t size, void** out_wptr, void** out_xptr);
++void oaknut_nx_jit_destroy(OaknutNxJit* j);
++void oaknut_nx_jit_protect(OaknutNxJit* j);
++void oaknut_nx_jit_unprotect(OaknutNxJit* j);
++void oaknut_nx_jit_invalidate(OaknutNxJit* j, void* xaddr, std::size_t size);
 +}
-+extern "C" int printf(const char*, ...);
-+// Perm_R|Perm_W and Perm_R|Perm_X (libnx's svc.h): stable values of Horizon's ABI.
-+#    define OAKNUT_NX_PERM_RW 3
-+#    define OAKNUT_NX_PERM_RX 5
  #else
  #    include <sys/mman.h>
  #endif
-@@ -40,6 +70,55 @@ public:
+@@ -40,6 +52,14 @@ public:
          m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_MPROTECT(PROT_READ | PROT_WRITE | PROT_EXEC), MAP_ANON | MAP_PRIVATE, -1, 0);
  #elif defined(__OpenBSD__)
          m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_EXEC, MAP_ANON | MAP_PRIVATE, -1, 0);
 +#elif defined(__SWITCH__)
-+        // A normal (non-executable) backing, plus an executable alias onto the SAME
-+        // physical pages -- one address to write through, another to run from, which is
-+        // what lets protect()/unprotect() just flip a permission instead of copying.
-+        m_size = (size + 0xFFF) & ~std::size_t{0xFFF};
-+        m_src = std::aligned_alloc(0x1000, m_size);
-+        if (m_src != nullptr) {
-+            // baske: virtmemLock() stays held across svcMapProcessCodeMemory too, not just
-+            // the virtmemFindCodeMemory/virtmemAddReservation search -- releasing it in
-+            // between (the original shape here) is what was causing
-+            // svcSetProcessMemoryPermission to fail with 0xd401 on real hardware. A
-+            // reservation only keeps libnx's OWN allocator from handing the same range to
-+            // another virtmemFindCodeMemory call; it does not stop the kernel-level mapping
-+            // race between two threads (Citra runs each ARM11 core's JIT on its own host
-+            // thread, and both construct a CodeBlock around the same time on boot) if the
-+            // actual svc call happens after the lock is already released. melonDS's own
-+            // ARMJIT_Memory.cpp (src/ARMJIT_Memory.cpp, Init()) does the map+permission
-+            // calls inside the same locked section for exactly this reason.
-+            virtmemLock();
-+            void* alias = virtmemFindCodeMemory(m_size, 0x1000);
-+            if (alias != nullptr)
-+                m_rv = virtmemAddReservation(alias, m_size);
-+
-+            bool mapped = alias != nullptr &&
-+                svcMapProcessCodeMemory(envGetOwnProcessHandle(), (unsigned long)alias,
-+                                        (unsigned long)m_src, m_size) == 0;
-+            if (mapped) {
-+                m_memory = (std::uint32_t*)alias;
-+                // baske: confirms oaknut's CodeBlock ctor is actually being reached (and
-+                // where) before whatever runs next -- there was no such confirmation for
-+                // Azahar before this, unlike Citra's own copy of this same patch, which
-+                // made every subsequent [JIT] diagnostic (including nx_set_perm's own
-+                // failure print below) unreachable-by-inspection: nothing ever printed, so
-+                // there was no way to tell whether this path even ran.
-+                printf("[JIT] bloque de codigo mapeado en %p (%u bytes)\n",
-+                       (void*)alias, (unsigned)m_size);
-+                // baske: an EXPLICIT initial permission. Freshly mapped, the alias is
-+                // neither writable nor executable; leaving that to chance invites an
-+                // Instruction Abort that is hard to trace back to here. melonDS does the
-+                // same on its own JIT.
-+                nx_set_perm(OAKNUT_NX_PERM_RW, "RW inicial");
-+            }
-+            virtmemUnlock();
-+
-+            if (!mapped) {
-+                std::free(m_src);
-+                m_src = nullptr;
-+            }
++        void* rw = nullptr;
++        void* rx = nullptr;
++        m_nx_jit = oaknut_nx_jit_create(size, &rw, &rx);
++        if (m_nx_jit != nullptr) {
++            m_wmemory = (std::uint32_t*)rw;
++            m_memory = (std::uint32_t*)rx;
 +        }
  #else
          m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON | MAP_PRIVATE, -1, 0);
  #endif
-@@ -55,6 +134,14 @@ public:
+@@ -55,6 +75,8 @@ public:
  
  #if defined(_WIN32)
          VirtualFree((void*)m_memory, 0, MEM_RELEASE);
 +#elif defined(__SWITCH__)
-+        svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), (unsigned long)m_memory,
-+                                  (unsigned long)m_src, m_size);
-+        virtmemLock();
-+        if (m_rv != nullptr)
-+            virtmemRemoveReservation(m_rv);
-+        virtmemUnlock();
-+        std::free(m_src);
++        oaknut_nx_jit_destroy(m_nx_jit);
  #else
          munmap(m_memory, m_size);
  #endif
-@@ -70,9 +157,35 @@ public:
+@@ -70,9 +92,20 @@ public:
          return m_memory;
      }
  
-+#if defined(__SWITCH__)
-+    // baske: the result CANNOT be ignored. Carrying on as if nothing happened means the
-+    // JIT ends up executing memory with no execute permission (or writing over read-only
-+    // memory): an abort fires, our handler turns it into a User Break, and the crash
-+    // report points at ARM_Dynarmic::Run() with no hint of the real cause. Said ONCE PER
-+    // DIRECTION -- with a single shared flag, a failure going RW would hide whether going
-+    // RX fails too, or the other way round.
-+    void nx_set_perm(unsigned int perm, const char* which)
++    std::uint32_t* wptr() const
 +    {
-+        const unsigned int rc = svcSetProcessMemoryPermission(
-+            envGetOwnProcessHandle(), (unsigned long)m_memory, m_size, perm);
-+        if (rc == 0)
-+            return;
-+        static bool warned_rw = false, warned_rx = false;
-+        bool& warned = (perm == OAKNUT_NX_PERM_RW) ? warned_rw : warned_rx;
-+        if (warned)
-+            return;
-+        warned = true;
-+        printf("[JIT] svcSetProcessMemoryPermission(%s) FALLO rc=0x%x en %p (%u bytes). El "
-+               "JIT va a usar memoria sin el permiso que corresponde y va a crashear.\n",
-+               which, rc, (void*)m_memory, (unsigned)m_size);
-+    }
++#if defined(__SWITCH__)
++        return m_wmemory;
++#else
++        return m_memory;
 +#endif
++    }
 +
      void protect()
      {
 -#if defined(__APPLE__) && !TARGET_OS_IPHONE
 +#if defined(__SWITCH__)
-+        nx_set_perm(OAKNUT_NX_PERM_RX, "RX");
++        oaknut_nx_jit_protect(m_nx_jit);
 +#elif defined(__APPLE__) && !TARGET_OS_IPHONE
          pthread_jit_write_protect_np(1);
  #elif defined(__APPLE__) || defined(__NetBSD__) || defined(__OpenBSD__)
          mprotect(m_memory, m_size, PROT_READ | PROT_EXEC);
-@@ -81,7 +194,9 @@ public:
+@@ -81,7 +114,9 @@ public:
  
      void unprotect()
      {
 -#if defined(__APPLE__) && !TARGET_OS_IPHONE
 +#if defined(__SWITCH__)
-+        nx_set_perm(OAKNUT_NX_PERM_RW, "RW");
++        oaknut_nx_jit_unprotect(m_nx_jit);
 +#elif defined(__APPLE__) && !TARGET_OS_IPHONE
          pthread_jit_write_protect_np(0);
  #elif defined(__APPLE__) || defined(__NetBSD__) || defined(__OpenBSD__)
          mprotect(m_memory, m_size, PROT_READ | PROT_WRITE);
-@@ -94,6 +209,11 @@ public:
+@@ -94,6 +129,8 @@ public:
          sys_icache_invalidate(mem, size);
  #elif defined(_WIN32)
          FlushInstructionCache(GetCurrentProcess(), mem, size);
 +#elif defined(__SWITCH__)
-+        // libnx already brings the cache maintenance helpers -- better than repeating the
-+        // assembly below by hand, which also reads ctr_el0 (not always readable in user mode).
-+        armDCacheFlush(mem, size);
-+        armICacheInvalidate(mem, size);
++        oaknut_nx_jit_invalidate(m_nx_jit, (void*)mem, size);
  #else
          static std::size_t icache_line_size = 0x10000, dcache_line_size = 0x10000;
  
-@@ -136,8 +256,12 @@ public:
+@@ -136,8 +173,12 @@ public:
      }
  
  protected:
@@ -178,8 +95,8 @@ index bfa87d9..4c8a23f 100644
 +    std::uint32_t* m_memory = nullptr;
      std::size_t m_size = 0;
 +#if defined(__SWITCH__)
-+    void* m_src = nullptr;   // baske: RW backing that the executable alias maps onto
-+    struct VirtmemReservation* m_rv = nullptr;
++    std::uint32_t* m_wmemory = nullptr;
++    OaknutNxJit* m_nx_jit = nullptr;
 +#endif
  };
  
