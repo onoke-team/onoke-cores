@@ -922,6 +922,86 @@ index 8b24714..b7ee059 100644
      struct ifaddrs* ifaddr;
      struct ifaddrs* ifa;
      if (getifaddrs(&ifaddr) == -1) {
+diff --git a/src/input_common/CMakeLists.txt b/src/input_common/CMakeLists.txt
+index 1001def..fb78a97 100644
+--- a/src/input_common/CMakeLists.txt
++++ b/src/input_common/CMakeLists.txt
+@@ -12,14 +12,19 @@ add_library(input_common STATIC EXCLUDE_FROM_ALL
+     touch_from_button.h
+     sdl/sdl.cpp
+     sdl/sdl.h
+-    udp/client.cpp
+-    udp/client.h
+-    udp/protocol.cpp
+-    udp/protocol.h
+     udp/udp.cpp
+     udp/udp.h
+ )
+ 
++if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
++    target_sources(input_common PRIVATE
++        udp/client.cpp
++        udp/client.h
++        udp/protocol.cpp
++        udp/protocol.h
++    )
++endif()
++
+ if(ENABLE_SDL2)
+     target_sources(input_common PRIVATE
+         sdl/sdl_impl.cpp
+diff --git a/src/input_common/udp/udp.cpp b/src/input_common/udp/udp.cpp
+index 0c0c94d..d7ebe0f 100644
+--- a/src/input_common/udp/udp.cpp
++++ b/src/input_common/udp/udp.cpp
+@@ -8,6 +8,16 @@
+ #include "common/param_package.h"
+ #include "common/settings.h"
+ #include "core/frontend/input.h"
++#ifdef __SWITCH__
++#include "input_common/udp/udp.h"
++
++namespace InputCommon::CemuhookUDP {
++State::State() = default;
++State::~State() = default;
++void State::ReloadUDPClient() {}
++std::unique_ptr<State> Init() { return nullptr; }
++} // namespace InputCommon::CemuhookUDP
++#else
+ #include "input_common/udp/client.h"
+ #include "input_common/udp/udp.h"
+ 
+@@ -98,3 +108,5 @@ std::unique_ptr<State> Init() {
+     return std::make_unique<State>();
+ }
+ } // namespace InputCommon::CemuhookUDP
++
++#endif // __SWITCH__
+diff --git a/src/input_common/udp/udp.h b/src/input_common/udp/udp.h
+index 27089ab..54442d9 100644
+--- a/src/input_common/udp/udp.h
++++ b/src/input_common/udp/udp.h
+@@ -5,7 +5,9 @@
+ #pragma once
+ 
+ #include <memory>
++#ifndef __SWITCH__
+ #include "input_common/udp/client.h"
++#endif
+ 
+ namespace InputCommon::CemuhookUDP {
+ 
+@@ -15,8 +17,10 @@ public:
+     ~State();
+     void ReloadUDPClient();
+ 
++#ifndef __SWITCH__
+ private:
+     std::unique_ptr<Client> client;
++#endif
+ };
+ 
+ std::unique_ptr<State> Init();
 diff --git a/src/network/artic_base/artic_base_client.cpp b/src/network/artic_base/artic_base_client.cpp
 index e51d0f7..69c1448 100644
 --- a/src/network/artic_base/artic_base_client.cpp
