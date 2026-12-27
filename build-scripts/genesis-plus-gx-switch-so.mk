@@ -35,14 +35,14 @@ LRC := libretro/libretro-common
 
 # What the .a leaves unresolved, and nothing else: this is not "add libretro-common", it is
 # the exact set the linker asked for.
-EXTRA_SRCS := \
+EXTRA_SRCS := $(wildcard \
   $(LRC)/streams/file_stream.c \
   $(LRC)/streams/file_stream_transforms.c \
   $(LRC)/vfs/vfs_implementation.c \
   $(LRC)/file/file_path.c \
   $(LRC)/compat/compat_strl.c \
   $(LRC)/compat/compat_strcasestr.c \
-  $(LRC)/encodings/encoding_utf.c \
+  $(LRC)/encodings/encoding_utf.c) \
   zstd_trace_stub.c
 
 EXTRA_OBJS := $(EXTRA_SRCS:.c=.o)
@@ -58,7 +58,7 @@ EXTRA_CFLAGS := -O2 -fPIC -ffunction-sections -fdata-sections \
 
 $(NAME)_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
 	$(CC) -shared -fPIC -nostdlib \
-	  -Wl,--hash-style=sysv -Wl,--unresolved-symbols=ignore-all \
+	  -Wl,--hash-style=sysv -Wl,-Bsymbolic -Wl,--unresolved-symbols=ignore-all \
 	  -Wl,--whole-archive $(PARTIAL) -Wl,--no-whole-archive \
 	  $(EXTRA_OBJS) \
 	  -Wl,--version-script=libretro/link.T \
