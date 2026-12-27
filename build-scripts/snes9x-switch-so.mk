@@ -47,7 +47,7 @@ EXTRA_CFLAGS := -O2 -fPIC -ffunction-sections -fdata-sections \
 
 $(NAME)_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
 	$(CC) -shared -fPIC -nostdlib \
-	  -Wl,--hash-style=sysv -Wl,--unresolved-symbols=ignore-all \
+	  -Wl,--hash-style=sysv -Wl,-Bsymbolic -Wl,--unresolved-symbols=ignore-all \
 	  -Wl,--whole-archive $(PARTIAL) -Wl,--no-whole-archive \
 	  $(EXTRA_OBJS) \
 	  -Wl,--version-script=libretro/link.T \
