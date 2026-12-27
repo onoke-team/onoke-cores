@@ -433,18 +433,18 @@ index 0000000..f010be2
 +        logged_small = true;
 +    }
 +
-+    if (j->jit.type == JitType_JitMemory && j->jit.rw_addr != nullptr &&
-+        j->jit.rw_addr != j->jit.rx_addr) {
-+        // Tier 1: Horizon FW 5.0+ / Atmosphere native JitMemory dual-view (RW + RX).
++    if (j->jit.type == JitType_CodeMemory && j->jit.rw_addr != nullptr &&
++        j->jit.rw_addr != j->jit.rx_addr && j->jit.rw_addr != j->jit.src_addr) {
++        // Tier 1: Horizon FW 4.0+ / Atmosphere native CodeMemory dual-view (RW + RX).
 +        j->wptr = j->jit.rw_addr;
 +        j->dual_view = true;
 +        if (log_this) {
-+            std::printf("[JIT] dual-view JitMemory rw=%p rx=%p (%zu bytes)\n",
++            std::printf("[JIT] dual-view CodeMemory rw=%p rx=%p (%zu bytes)\n",
 +                        j->wptr, j->xptr, j->size);
 +        }
 +    } else {
-+        // Tier 2: JitType_CodeMemory — create a permanent RW mirror of rx_addr via
-+        // svcMapProcessMemory (same technique Flycast uses in libnx_vmem.cpp).
++        // Tier 2: create a permanent RW mirror of rx_addr via svcMapProcessMemory
++        // (same technique Flycast uses in libnx_vmem.cpp).
 +        virtmemLock();
 +        void* ptr_rw = virtmemFindAslr(size, 0);
 +        Result map_rc = 1;
