@@ -46,6 +46,9 @@ fi
 
 [ "$1" = "clean" ] && rm -rf build-nx
 
+CMAKE_BIN=/usr/bin/cmake
+[ -x "$CMAKE_BIN" ] || CMAKE_BIN=cmake
+
 if [ ! -f build-nx/CMakeCache.txt ]; then
     # MSYS's CMAKE, not mingw64's. dkp-initialize-path.cmake aborts with "CMake must be
     # installed and launched from msys2" when CMAKE_HOST_WIN32, and the one first on the
@@ -60,7 +63,7 @@ if [ ! -f build-nx/CMakeCache.txt ]; then
     #   drive-letter paths into the .d files and MSYS's make reads the colon as a
     #   separator ("multiple target patterns"). The symptom misleads: the first build
     #   passes and the second fails.
-    /usr/bin/cmake -B build-nx -G "Unix Makefiles" \
+    "$CMAKE_BIN" -B build-nx -G "Unix Makefiles" \
         -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Switch.cmake \
         -DCMAKE_BUILD_TYPE=Release \
         -DUSE_LIBNX=ON -DLIBRETRO=ON \
@@ -69,7 +72,8 @@ if [ ! -f build-nx/CMakeCache.txt ]; then
         -DCMAKE_DEPENDS_USE_COMPILER=OFF
 fi
 
-make -C build-nx -j8 ppsspp_libretro
+JOBS="$(nproc 2>/dev/null || echo 8)"
+make -C build-nx -j"$JOBS" ppsspp_libretro
 
 # devkitA64 downgrades the SHARED target to a .a; the relink to a .so is separate.
 make -f switch-so.mk

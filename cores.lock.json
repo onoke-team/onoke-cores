@@ -175,14 +175,15 @@
       ],
       "switch": {
         "origin": "source",
-        "repo": "https://github.com/libretro/flycast",
-        "commit": "45bd2f4e59708a7c16a5bb1cb90a94d1b39e330d",
-        "date": "2026-07-06",
+        "status": "untested",
+        "note": "Upgraded to upstream flyinghead/flycast (same commit as macOS/Linux) with built-in libnx CMake combined target + modern libnx_vmem.cpp.",
+        "repo": "https://github.com/flyinghead/flycast.git",
+        "commit": "b515623c6a88a10b76417891119cbe5c02faee23",
+        "date": "2026-12-24",
         "dir": "extern/flycast",
-        "patches": [
-          "patches/flycast/local-changes.patch"
-        ],
-        "recipe": "make -f switch-so.mk -j4",
+        "patches": [],
+        "submodules_recursive": true,
+        "recipe": "./build-flycast.sh",
         "output": "flycast_libretro.so"
       },
       "windows": {
