@@ -1,5 +1,5 @@
 diff --git a/Makefile b/Makefile
-index bb053de..c982985 100644
+index bb053de..cc11d51 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -97,6 +97,11 @@ else ifeq ($(platform), linux-portable)
@@ -30,20 +30,49 @@ index bb053de..c982985 100644
     HAVE_WIFI = 0
     STATIC_LINKING = 1
     ifeq ($(EMULATORJS_THREADS), 1)
+@@ -241,13 +251,18 @@ else ifeq ($(platform), classic_armv7_a7)
+ else ifeq ($(platform), libnx)
+    include $(DEVKITPRO)/libnx/switch_rules
+    TARGET := $(TARGET_NAME)_libretro_$(platform).a
++   ifeq ($(ONOKE_ALONE), 1)
++      TARGET := ds_alone_$(platform).a
++      HAVE_OPENGL = 0
++      HAVE_OPENGLES3 = 0
++   endif
+    DEFINES := -DSWITCH=1 -D__SWITCH__=1 -DHAVE_LIBNX=1
+    CFLAGS := -I$(LIBNX)/include/ -I$(PORTLIBS)/include/ -ffunction-sections -fdata-sections -ftls-model=local-exec -specs=$(LIBNX)/switch.specs
+-   CFLAGS += -march=armv8-a -mtune=cortex-a57 -mtp=soft -mcpu=cortex-a57+crc+fp+simd
+-   fpic := -fPIE -pie
++   CFLAGS += -march=armv8-a -mtune=cortex-a57 -mtp=soft -mcpu=cortex-a57+crc+fp+simd -fcommon
++   fpic := -fPIC
+    CXXFLAGS := $(ASFLAGS) $(CFLAGS)
+    STATIC_LINKING = 1
+-   HAVE_OPENGL = 1
++   HAVE_OPENGL ?= 0
+    HAVE_THREADS = 1
+    HAVE_NEON = 1
+    #JIT_ARCH = aarch64 # TODO: Re-add when armjit memory problems are fixed upstream
 diff --git a/Makefile.common b/Makefile.common
-index 3150817..c7828af 100644
+index 3150817..980eb51 100644
 --- a/Makefile.common
 +++ b/Makefile.common
-@@ -15,7 +15,7 @@ SOURCES_C   := $(MELON_DIR)/xxhash/xxhash.c \
+@@ -15,7 +15,8 @@ SOURCES_C   := $(MELON_DIR)/xxhash/xxhash.c \
                 $(MELON_DIR)/sha1/sha1.c
  SOURCES_S   :=
  
 -ifneq ($(STATIC_LINKING), 1)
-+ifneq ($(STATIC_LINKING)$(ONOKE_ALONE), 1)
++ifneq ($(ONOKE_ALONE), 1)
++ifneq ($(and $(filter 1,$(STATIC_LINKING)),$(if $(BASKE_LIBRETRO_COMMON),,1)), 1)
  SOURCES_C  += $(CORE_DIR)/libretro-common/compat/compat_strl.c \
                $(CORE_DIR)/libretro-common/compat/fopen_utf8.c \
                $(CORE_DIR)/libretro-common/compat/compat_posix_string.c \
-@@ -33,10 +33,8 @@ SOURCES_CXX := $(MELON_DIR)/NDS.cpp \
+@@ -28,15 +29,14 @@ SOURCES_C  += $(CORE_DIR)/libretro-common/compat/compat_strl.c \
+               $(CORE_DIR)/libretro-common/string/stdstring.c \
+               $(CORE_DIR)/libretro-common/vfs/vfs_implementation.c
+ endif
++endif
+ 
+ SOURCES_CXX := $(MELON_DIR)/NDS.cpp \
                      $(MELON_DIR)/AREngine.cpp \
                      $(MELON_DIR)/ARCodeFile.cpp \
                      $(MELON_DIR)/ARM.cpp \
@@ -56,7 +85,7 @@ index 3150817..c7828af 100644
                      $(MELON_DIR)/CP15.cpp \
                      $(MELON_DIR)/CRC32.cpp \
                      $(MELON_DIR)/DMA.cpp \
-@@ -67,11 +65,22 @@ SOURCES_CXX := $(MELON_DIR)/NDS.cpp \
+@@ -67,11 +67,22 @@ SOURCES_CXX := $(MELON_DIR)/NDS.cpp \
                      $(MELON_DIR)/WifiAP.cpp \
                      $(MELON_DIR)/frontend/Util_ROM.cpp \
                      $(CORE_DIR)/config.cpp \
@@ -84,7 +113,7 @@ index 3150817..c7828af 100644
  
  # Teakra
  SOURCES_CXX += $(MELON_DIR)/teakra/src/ahbm.cpp \
-@@ -90,17 +99,23 @@ SOURCES_CXX += $(MELON_DIR)/teakra/src/ahbm.cpp \
+@@ -90,17 +101,23 @@ SOURCES_CXX += $(MELON_DIR)/teakra/src/ahbm.cpp \
  INCFLAGS    += -I$(MELON_DIR)/teakra/include -I$(MELON_DIR)/teakra/src
  
  ifeq ($(HAVE_OPENGL), 1)
@@ -5956,6 +5985,16 @@ index d483b15..26175ed 100644
  #ifdef HAVE_THREADS
     {
        "melonds_threaded_renderer",
+diff --git a/src/libretro/link.T b/src/libretro/link.T
+index 9e82b5d..e81ec1d 100644
+--- a/src/libretro/link.T
++++ b/src/libretro/link.T
+@@ -1,4 +1,4 @@
+ {
+-   global: retro_*;
++   global: retro_*; onoke_room_*; onoke_wfc_*; onoke_slot2_*;
+    local: *;
+ };
 diff --git a/src/libretro/onoke_alone.cpp b/src/libretro/onoke_alone.cpp
 new file mode 100644
 index 0000000..37844ea

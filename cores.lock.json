@@ -102,7 +102,23 @@
       "systems": [
         "Nintendo DS"
       ],
-      "note": "Exact web wireless DS core (baske-games-web, cores/melonds @ 18a057d + melonds.patch + native dylib shim). Builds both melonds_online_libretro.dylib (visible console) and ds_alone.dylib (headless peer console loaded via RTLD_LOCAL).",
+      "note": "Exact web wireless DS core (baske-games-web, cores/melonds @ 18a057d + melonds.patch + native dylib shim + built-in Nintendo WFC virtual NAT router). Builds both melonds_online_libretro and ds_alone (headless peer console).",
+      "switch": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/melonDS.git",
+        "commit": "18a057d372783b42d7e297b8731f3c3d673cdcab",
+        "date": "2026-12-27",
+        "dir": "extern/online/melonds-online",
+        "patches": [
+          "patches/melonds-online/local-changes.patch"
+        ],
+        "recipe": "make -f switch-so.mk -j4",
+        "output": "melonds_online_libretro.so",
+        "companions": [
+          "ds_alone.so"
+        ],
+        "status": "untested"
+      },
       "macos": {
         "origin": "source",
         "repo": "https://github.com/EmulatorJS/melonDS.git",
@@ -433,6 +449,19 @@
         "PlayStation"
       ],
       "note": "The one for PS1 online rooms, pinned to the exact commit the web runs (baske-games-web, cores/ps1) with HAVE_LIGHTREC=0 so the cycle-exact interpreter matches the web's WASM JIT bit-for-bit, plus the DualShock Analog toggle hook.",
+      "switch": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git",
+        "commit": "779b8942761ae6a1d5857e480325ddaf80ed06d7",
+        "date": "2026-12-27",
+        "dir": "extern/online/beetle-psx-libretro",
+        "patches": [
+          "patches/mednafen-psx-online/local-changes.patch"
+        ],
+        "recipe": "make -f switch-so.mk -j4 NAME=mednafen_psx_hw_online",
+        "output": "mednafen_psx_hw_online_libretro.so",
+        "status": "untested"
+      },
       "macos": {
         "origin": "source",
         "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git",

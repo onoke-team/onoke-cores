@@ -42,8 +42,10 @@ $(NAME)_libretro.so: $(PARTIAL)
 	@echo "OK -> $@ (copy to sdmc:/switch/onoke/cores/)"
 
 # Forces the core's official build (which produces the .a).
+# Forward ONLINE_ROOM when building mupen64plus_next_online so fpu_online.h,
+# n64_net_* hooks, and deterministic cached interpreter flags are enabled.
 $(PARTIAL): FORCE
-	$(MAKE) platform=libnx TARGET_NAME=$(NAME) -j4
+	$(MAKE) platform=libnx TARGET_NAME=$(NAME) $(if $(ONLINE_ROOM),ONLINE_ROOM=$(ONLINE_ROOM),) -j4
 
 FORCE:
 
