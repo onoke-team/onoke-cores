@@ -1,0 +1,162 @@
+diff --git a/switch-compat/mman_switch.c b/switch-compat/mman_switch.c
+new file mode 100644
+index 0000000..0224e3f
+--- /dev/null
++++ b/switch-compat/mman_switch.c
+@@ -0,0 +1,118 @@
++/* See sys/mman.h in this same folder for what this does and does not cover. */
++#include "sys/mman.h"
++
++#include <errno.h>
++#include <pthread.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++/* munmap() only gets (addr, length) -- everything else it needs to write a shared mapping
++ * back has to be remembered from the matching mmap(). A handful of entries at a time (one
++ * open mapped_file or two), so a small linear table is plenty; there is no hot path here. */
++typedef struct {
++    void*  addr;
++    int    fd;
++    off_t  offset;
++    size_t length;
++    int    writable;   /* PROT_WRITE was asked for */
++    int    shared;     /* MAP_SHARED, not MAP_PRIVATE: writes have to reach the file */
++} MappingEntry;
++
++#define MAX_MAPPINGS 32
++static MappingEntry g_mappings[MAX_MAPPINGS];
++static pthread_mutex_t g_mappingsLock = PTHREAD_MUTEX_INITIALIZER;
++
++void* mmap(void* addr, size_t length, int prot, int flags, int fd, off_t offset) {
++    (void)addr;   /* a placement hint; a malloc'd buffer cannot honour it */
++
++    if (fd < 0 || length == 0) {
++        errno = EINVAL;
++        return MAP_FAILED;
++    }
++
++    void* buf = malloc(length);
++    if (!buf) {
++        errno = ENOMEM;
++        return MAP_FAILED;
++    }
++
++    /* The real file position is not ours to disturb -- the caller may still use `fd` on its
++     * own afterwards -- so seek relative to nothing is avoided: pread would be the clean way,
++     * but newlib on Switch does not expose it, so the position is saved and restored by hand. */
++    const off_t saved = lseek(fd, 0, SEEK_CUR);
++    if (lseek(fd, offset, SEEK_SET) == (off_t)-1) {
++        free(buf);
++        return MAP_FAILED;
++    }
++
++    size_t got = 0;
++    while (got < length) {
++        const ssize_t n = read(fd, (char*)buf + got, length - got);
++        if (n < 0) {
++            free(buf);
++            if (saved != (off_t)-1) lseek(fd, saved, SEEK_SET);
++            return MAP_FAILED;
++        }
++        if (n == 0) break;   /* short file: the rest reads as zero, same as a real mmap past EOF */
++        got += (size_t)n;
++    }
++    if (got < length) memset((char*)buf + got, 0, length - got);
++    if (saved != (off_t)-1) lseek(fd, saved, SEEK_SET);
++
++    pthread_mutex_lock(&g_mappingsLock);
++    int slot = -1;
++    for (int i = 0; i < MAX_MAPPINGS; ++i) {
++        if (!g_mappings[i].addr) { slot = i; break; }
++    }
++    if (slot >= 0) {
++        g_mappings[slot].addr     = buf;
++        g_mappings[slot].fd       = fd;
++        g_mappings[slot].offset   = offset;
++        g_mappings[slot].length   = length;
++        g_mappings[slot].writable = (prot & PROT_WRITE) != 0;
++        g_mappings[slot].shared   = (flags & MAP_SHARED) != 0;
++    }
++    pthread_mutex_unlock(&g_mappingsLock);
++
++    /* No free slot left is not fatal to THIS mapping -- munmap() on it just will not write
++     * back a MAP_SHARED|PROT_WRITE mapping, which none of this codebase's call sites are
++     * (see mapped_file.cpp: it is always opened readonly here). Not treated as failure. */
++    return buf;
++}
++
++int munmap(void* addr, size_t length) {
++    (void)length;   /* the buffer already knows its own size */
++    if (!addr || addr == MAP_FAILED) {
++        errno = EINVAL;
++        return -1;
++    }
++
++    pthread_mutex_lock(&g_mappingsLock);
++    int slot = -1;
++    for (int i = 0; i < MAX_MAPPINGS; ++i) {
++        if (g_mappings[i].addr == addr) { slot = i; break; }
++    }
++    MappingEntry entry = { 0 };
++    if (slot >= 0) {
++        entry = g_mappings[slot];
++        memset(&g_mappings[slot], 0, sizeof(entry));
++    }
++    pthread_mutex_unlock(&g_mappingsLock);
++
++    if (slot >= 0 && entry.writable && entry.shared) {
++        const off_t saved = lseek(entry.fd, 0, SEEK_CUR);
++        if (lseek(entry.fd, entry.offset, SEEK_SET) != (off_t)-1) {
++            size_t put = 0;
++            while (put < entry.length) {
++                const ssize_t n = write(entry.fd, (const char*)addr + put, entry.length - put);
++                if (n <= 0) break;
++                put += (size_t)n;
++            }
++        }
++        if (saved != (off_t)-1) lseek(entry.fd, saved, SEEK_SET);
++    }
++
++    free(addr);
++    return 0;
++}
+diff --git a/switch-compat/sys/mman.h b/switch-compat/sys/mman.h
+new file mode 100644
+index 0000000..05c8bd8
+--- /dev/null
++++ b/switch-compat/sys/mman.h
+@@ -0,0 +1,32 @@
++/* Onoke, for the Switch build: newlib/libnx has no <sys/mman.h> at all -- there is no real
++ * POSIX mmap() on Horizon, memory-mapped I/O goes through svc calls instead. This is not a
++ * general mmap: it only covers the one shape boost::iostreams::mapped_file actually uses --
++ * a whole file (or a byte range of one), mapped from a real fd, PROT_READ or
++ * PROT_READ|PROT_WRITE, MAP_PRIVATE or MAP_SHARED. mmap() reads the range into a malloc'd
++ * buffer up front instead of paging it in lazily; munmap() writes it back first when it was
++ * writable and MAP_SHARED (a private mapping's writes, like a real mmap's, never reach the
++ * file). See mman_switch.c for the implementation and mapped_file.cpp for the one call site
++ * this exists for.
++ */
++#pragma once
++
++#include <sys/types.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define PROT_READ  0x1
++#define PROT_WRITE 0x2
++
++#define MAP_SHARED  0x01
++#define MAP_PRIVATE 0x02
++
++#define MAP_FAILED ((void*)-1)
++
++void* mmap(void* addr, size_t length, int prot, int flags, int fd, off_t offset);
++int   munmap(void* addr, size_t length);
++
++#ifdef __cplusplus
++}
++#endif

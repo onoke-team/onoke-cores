@@ -22,7 +22,8 @@ DKA64  := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 CC     := $(DKA64)gcc
 LIBGCC := $(shell $(CC) -print-libgcc-file-name)
 LR      := src/burner/libretro
-PARTIAL := $(LR)/fbneo_libretro_libnx.a
+NAME    ?= fbneo
+PARTIAL := $(LR)/$(NAME)_libretro_libnx.a
 
 LRC := $(LR)/libretro-common
 
@@ -44,7 +45,7 @@ EXTRA_CFLAGS := -O2 -fPIC -ffunction-sections -fdata-sections \
   -DSWITCH=1 -D__SWITCH__ -DHAVE_LIBNX -D__LIBRETRO__ -DHAVE_STDINT_H \
   -I$(LRC)/include -I $(LR) -I$(DEVKITPRO)/libnx/include
 
-fbneo_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
+$(NAME)_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
 	$(CC) -shared -fPIC -nostdlib \
 	  -Wl,--hash-style=sysv -Wl,--unresolved-symbols=ignore-all \
 	  -Wl,--whole-archive $(PARTIAL) -Wl,--no-whole-archive \
@@ -60,7 +61,7 @@ fbneo_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
 # but it expands a $(NEWLINE) variable that this Makefile never defines, so it collapses
 # into the same single line. Same fix as Flycast and mupen on Windows.
 $(PARTIAL): FORCE
-	$(MAKE) -C $(LR) platform=libnx -j4
+	$(MAKE) -C $(LR) platform=libnx TARGET_NAME=$(NAME) -j4
 
 FORCE:
 
@@ -68,7 +69,7 @@ FORCE:
 	$(CC) $(EXTRA_CFLAGS) -c $< -o $@
 
 clean:
-	$(MAKE) -C $(LR) platform=libnx clean
-	rm -f $(EXTRA_OBJS) fbneo_libretro.so
+	$(MAKE) -C $(LR) platform=libnx TARGET_NAME=$(NAME) clean
+	rm -f $(EXTRA_OBJS) $(NAME)_libretro.so
 
 .PHONY: clean FORCE

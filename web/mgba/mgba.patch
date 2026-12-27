@@ -1,0 +1,837 @@
+diff --git a/src/gb/core.c b/src/gb/core.c
+index fc5f80b..1ae62fc 100644
+--- a/src/gb/core.c
++++ b/src/gb/core.c
+@@ -1324,7 +1324,7 @@ static void _GBCoreEndVideoLog(struct mCore* core) {
+ #endif
+ 
+ struct mCore* GBCoreCreate(void) {
+-	struct GBCore* gbcore = malloc(sizeof(*gbcore));
++	struct GBCore* gbcore = calloc(1, sizeof(*gbcore));
+ 	struct mCore* core = &gbcore->d;
+ 	memset(&core->opts, 0, sizeof(core->opts));
+ 	core->cpu = NULL;
+diff --git a/src/gba/core.c b/src/gba/core.c
+index 720d126..d389cbe 100644
+--- a/src/gba/core.c
++++ b/src/gba/core.c
+@@ -1629,7 +1629,7 @@ static void _GBACoreEndVideoLog(struct mCore* core) {
+ #endif
+ 
+ struct mCore* GBACoreCreate(void) {
+-	struct GBACore* gbacore = malloc(sizeof(*gbacore));
++	struct GBACore* gbacore = calloc(1, sizeof(*gbacore));
+ 	struct mCore* core = &gbacore->d;
+ 	memset(&core->opts, 0, sizeof(core->opts));
+ 	core->cpu = NULL;
+diff --git a/src/platform/wasm/main.c b/src/platform/wasm/main.c
+index b5e09df..499a242 100644
+--- a/src/platform/wasm/main.c
++++ b/src/platform/wasm/main.c
+@@ -7,14 +7,24 @@
+ 
+ #include <mgba-util/vfs.h>
+ #include <mgba/core/core.h>
++#include <pthread.h>
++#include <stdatomic.h>
++
+ #include <mgba/core/lockstep.h>
++#include <mgba/core/sync.h>
+ #include <mgba/core/serialize.h>
+ #include <mgba/core/thread.h>
+ #include <mgba/core/version.h>
+ #include <mgba/gba/interface.h>
+ #include <mgba/internal/gba/input.h>
+ #include <mgba/internal/gba/sio.h>
++#include <mgba/internal/arm/arm.h>
++#include <mgba/internal/gba/memory.h>
+ #include <mgba/internal/gba/sio/lockstep.h>
++#include <mgba/internal/gb/gb.h>
++#include <mgba/internal/gb/io.h>
++#include <mgba/internal/gb/sio.h>
++#include <mgba/internal/sm83/sm83.h>
+ 
+ #include "draw-fps.h"
+ #include "platform/sdl/sdl-audio.h"
+@@ -45,10 +55,80 @@ typedef struct {
+ 	struct GBASIOLockstepCoordinator coordinator;
+ 	struct GBASIOLockstepDriver sioDrivers[MAX_GBAS];
+ 	mEmscriptenLinkUser users[MAX_GBAS];
++	bool isGB;
+ } mEmscriptenLinkSession;
+ 
+ static mEmscriptenLinkSession* linkSession = NULL;
+ 
++/*
++ * Link cable over the network.
++ *
++ * Each device runs both consoles, and only the players' buttons travel. For the consoles to
++ * stay the same on both devices, everything that changes them has to happen at the same point:
++ *
++ *  - The buttons of a frame are set when that console starts it, and a frame whose buttons are
++ *    not known yet is not started.
++ *  - One thread runs both, always in the same order. With a thread for each one, when the
++ *    second gets to see what the first sent depends on how the system shares out the time.
++ *  - The cartridge clock starts at a time both agree on.
++ */
++#define NET_RING 1024
++#define NET_HASH_FRAMES 120
++
++/*
++ * The cable of two Game Boys, which always run in one thread, also with both players here.
++ *
++ * The one that is behind runs next, so they are never further apart than GB_LINK_STEP. The one
++ * that starts a transfer stops there until the other gets to that moment; then each one gets
++ * the other's byte, and finds out when the cable would have finished carrying it.
++ *
++ * A frame is a fixed time, not one of the screen: turning the screen off and on makes those
++ * uneven, and the buttons of a frame have to be at the same moment on both.
++ */
++#define GB_LINK_FRAME (GB_VIDEO_TOTAL_LENGTH * 2)
++#define GB_LINK_STEP (GB_LINK_FRAME / 264)
++
++typedef struct {
++	struct GBSIODriver d;
++	struct mTimingEvent stop; // Leaves the console's loop, to see how the other one is doing
++	struct mTimingEvent arrival;
++	uint32_t frameEnd;
++	uint8_t arriving;
++	bool starting;
++	uint32_t start;
++	int32_t length;
++} mEmscriptenGBLink;
++
++typedef struct {
++	int local;
++	bool here; // Both players are on this device: there is no network, nor buttons to wait for
++	mEmscriptenGBLink gb[2];
++	pthread_t thread;
++	bool started;
++	atomic_bool stop;
++
++	pthread_mutex_t mutex;
++	pthread_cond_t pushed;
++	uint16_t keys[2][NET_RING];
++	atomic_uint known[2]; // Frames whose buttons are known
++	atomic_uint done[2]; // Frames each console has finished
++	atomic_uint waits; // Times it had to wait for the other player's buttons
++
++	bool asleep[2];
++	bool frameOpen[2];
++	uint32_t counter[2];
++	atomic_uint hash[2];
++	atomic_uint hashFrame[2];
++
++	mColor* shown[2];
++	atomic_int front;
++
++	struct mCoreSync sync;
++} mEmscriptenLinkNet;
++
++static mEmscriptenLinkNet* linkNet = NULL;
++static double linkNetEpoch = 0;
++
+ static unsigned gOutputBufW = 0;
+ static unsigned gOutputBufH = 0;
+ 
+@@ -108,11 +188,275 @@ static void setLinkAudioPlayer(int player) {
+ 	renderer->audio.sync = &linkSession->threads[player - 1]->impl->sync;
+ }
+ 
++static void netSleep(struct mLockstepUser* user) {
++	linkNet->asleep[((mEmscriptenLinkUser*) user)->requestedId] = true;
++}
++
++static void netWake(struct mLockstepUser* user) {
++	linkNet->asleep[((mEmscriptenLinkUser*) user)->requestedId] = false;
++}
++
++static uint32_t gbLinkTime(const mEmscriptenGBLink* link) {
++	return mTimingCurrentTime(&link->d.p->p->timing);
++}
++
++static void gbLinkSchedule(mEmscriptenGBLink* link, int32_t when) {
++	struct mTiming* timing = &link->d.p->p->timing;
++	mTimingDeschedule(timing, &link->stop);
++	mTimingSchedule(timing, &link->stop, when);
++}
++
++static void gbLinkStop(struct mTiming* timing, void* context, uint32_t cyclesLate) {
++	UNUSED(timing);
++	UNUSED(cyclesLate);
++	mEmscriptenGBLink* link = context;
++	const int32_t left = link->frameEnd - gbLinkTime(link);
++	gbLinkSchedule(link, left > 0 && left < GB_LINK_STEP ? left : GB_LINK_STEP);
++}
++
++static void gbLinkArrive(struct mTiming* timing, void* context, uint32_t cyclesLate) {
++	UNUSED(timing);
++	UNUSED(cyclesLate);
++	mEmscriptenGBLink* link = context;
++	struct GB* gb = link->d.p->p;
++	const uint8_t sc = gb->memory.io[GB_REG_SC];
++	if (!GBRegisterSCIsEnable(sc) || GBRegisterSCIsShiftClock(sc)) {
++		return;
++	}
++	gb->memory.io[GB_REG_SB] = link->arriving;
++	gb->memory.io[GB_REG_SC] = GBRegisterSCClearEnable(sc);
++	gb->memory.io[GB_REG_IF] |= 1 << GB_IRQ_SIO;
++	GBUpdateIRQs(gb);
++}
++
++static bool gbLinkInit(struct GBSIODriver* driver) {
++	mEmscriptenGBLink* link = (mEmscriptenGBLink*) driver;
++	link->stop.context = link;
++	link->stop.name = "GB Link Stop";
++	link->stop.callback = gbLinkStop;
++	link->stop.priority = 0x80;
++	link->arrival.context = link;
++	link->arrival.name = "GB Link Arrival";
++	link->arrival.callback = gbLinkArrive;
++	link->arrival.priority = 0x31;
++	link->starting = false;
++	link->frameEnd = gbLinkTime(link) + GB_LINK_FRAME;
++	gbLinkSchedule(link, GB_LINK_STEP);
++	return true;
++}
++
++static void gbLinkDeinit(struct GBSIODriver* driver) {
++	mEmscriptenGBLink* link = (mEmscriptenGBLink*) driver;
++	mTimingDeschedule(&driver->p->p->timing, &link->stop);
++	mTimingDeschedule(&driver->p->p->timing, &link->arrival);
++}
++
++static void gbLinkWriteSB(struct GBSIODriver* driver, uint8_t value) {
++	UNUSED(driver);
++	UNUSED(value);
++}
++
++static uint8_t gbLinkWriteSC(struct GBSIODriver* driver, uint8_t value) {
++	mEmscriptenGBLink* link = (mEmscriptenGBLink*) driver;
++	link->starting = GBRegisterSCIsEnable(value) && GBRegisterSCIsShiftClock(value);
++	if (link->starting) {
++		link->start = gbLinkTime(link);
++		link->length = driver->p->period * (2 - driver->p->p->doubleSpeed) * 8;
++		gbLinkSchedule(link, 0);
++	}
++	return value;
++}
++
++// The console that runs next.
++static int gbLinkNext(void) {
++	return (int32_t) (gbLinkTime(&linkNet->gb[0]) - gbLinkTime(&linkNet->gb[1])) <= 0 ? 0 : 1;
++}
++
++static void gbLinkExchange(void) {
++	for (int i = 0; i < 2; ++i) {
++		mEmscriptenGBLink* link = &linkNet->gb[i];
++		mEmscriptenGBLink* other = &linkNet->gb[!i];
++		const uint32_t now = gbLinkTime(other);
++		if (!link->starting || (int32_t) (now - link->start) < 0) {
++			continue;
++		}
++		link->starting = false;
++		link->d.p->pendingSB = other->d.p->p->memory.io[GB_REG_SB];
++		other->arriving = link->d.p->p->memory.io[GB_REG_SB];
++		const int32_t left = link->start + link->length - now;
++		struct mTiming* timing = &other->d.p->p->timing;
++		mTimingDeschedule(timing, &other->arrival);
++		mTimingSchedule(timing, &other->arrival, left > 0 ? left : 0);
++	}
++}
++
++static void setupGBLink(int index, struct GB* gb) {
++	mEmscriptenGBLink* link = &linkNet->gb[index];
++	link->d.init = gbLinkInit;
++	link->d.deinit = gbLinkDeinit;
++	link->d.writeSB = gbLinkWriteSB;
++	link->d.writeSC = gbLinkWriteSC;
++	link->d.p = &gb->sio;
++	gb->sio.driver = &link->d; // It starts with the reset
++}
++
++static uint32_t gbHash(struct mCore* core) {
++	uint32_t hash = 2166136261u;
++	const struct GB* gb = core->board;
++	for (size_t i = 0; i < GB_SIZE_WORKING_RAM; ++i) {
++		hash = (hash ^ gb->memory.wram[i]) * 16777619u;
++	}
++	for (size_t i = 0; i < GB_SIZE_HRAM; ++i) {
++		hash = (hash ^ gb->memory.hram[i]) * 16777619u;
++	}
++	const struct SM83Core* cpu = core->cpu;
++	const uint16_t registers[] = { cpu->af, cpu->bc, cpu->de, cpu->hl, cpu->sp, cpu->pc };
++	for (int i = 0; i < 6; ++i) {
++		hash = (hash ^ registers[i]) * 16777619u;
++	}
++	return hash;
++}
++
++static uint32_t netHash(struct mCore* core) {
++	if (linkSession->isGB) {
++		return gbHash(core);
++	}
++	uint32_t hash = 2166136261u;
++	const enum GBAMemoryRegion regions[] = { GBA_REGION_EWRAM, GBA_REGION_IWRAM };
++	for (int r = 0; r < 2; ++r) {
++		size_t size = 0;
++		const uint32_t* words = core->getMemoryBlock(core, regions[r], &size);
++		for (size_t i = 0; words && i < size / 4; ++i) {
++			hash = (hash ^ words[i]) * 16777619u;
++		}
++	}
++	const struct ARMCore* cpu = core->cpu;
++	for (int i = 0; i < 16; ++i) {
++		hash = (hash ^ (uint32_t) cpu->gprs[i]) * 16777619u;
++	}
++	return hash;
++}
++
++// Waits for the buttons of the next frame of a console. Returns whether it had to.
++static bool netWaitForKeys(int index) {
++	bool waited = false;
++	pthread_mutex_lock(&linkNet->mutex);
++	while (!linkNet->stop && linkNet->known[index] <= linkNet->done[index]) {
++		waited = true;
++		pthread_cond_wait(&linkNet->pushed, &linkNet->mutex);
++	}
++	pthread_mutex_unlock(&linkNet->mutex);
++	if (waited) {
++		++linkNet->waits;
++	}
++	return waited;
++}
++
++static void* netRun(void* context) {
++	UNUSED(context);
++	const int local = linkNet->local;
++	const bool isGB = linkSession->isGB;
++	const size_t frameSize = (size_t) gOutputBufW * gOutputBufH * BYTES_PER_PIXEL;
++	double next = emscripten_get_now();
++
++	while (!linkNet->stop) {
++		double now = emscripten_get_now();
++		if (next > now) {
++			emscripten_thread_sleep(next - now);
++		} else if (now - next > 100) {
++			next = now;
++		}
++		next += 1000.0 / linkNet->sync.fpsTarget;
++
++		const uint32_t target = linkNet->done[local] + 1;
++		while (!linkNet->stop && linkNet->done[local] < target) {
++			// The first console runs ahead and the second follows it as far as it can. This
++			// choice must depend on nothing but the consoles.
++			const int index = isGB ? gbLinkNext() : linkNet->asleep[1] ? 0 : 1;
++			struct mCore* core = linkSession->cores[index];
++			if (!linkNet->here && !linkNet->frameOpen[index]) {
++				if (netWaitForKeys(index)) {
++					next = emscripten_get_now();
++				}
++				if (linkNet->stop) {
++					break;
++				}
++				core->setKeys(core, linkNet->keys[index][linkNet->done[index] % NET_RING]);
++				linkNet->frameOpen[index] = true;
++			}
++			core->runLoop(core);
++
++			const uint32_t counter = core->frameCounter(core);
++			const bool drawn = counter != linkNet->counter[index];
++			bool ended = drawn;
++			if (isGB) {
++				gbLinkExchange();
++				mEmscriptenGBLink* link = &linkNet->gb[index];
++				ended = (int32_t) (gbLinkTime(link) - link->frameEnd) >= 0;
++				if (ended) {
++					link->frameEnd += GB_LINK_FRAME;
++				}
++			}
++			if (drawn) {
++				linkNet->counter[index] = counter;
++				if (index == linkSession->activePlayer - 1) {
++					const int back = !linkNet->front;
++					memcpy(linkNet->shown[back], linkSession->outputBuffers[index], frameSize);
++					linkNet->front = back;
++				}
++			}
++			if (!ended) {
++				continue;
++			}
++			linkNet->frameOpen[index] = false;
++			const uint32_t done = ++linkNet->done[index];
++			if (done % NET_HASH_FRAMES == 0) {
++				linkNet->hash[index] = netHash(core);
++				linkNet->hashFrame[index] = done;
++			}
++		}
++	}
++	return NULL;
++}
++
++static void destroyLinkNet(void) {
++	if (!linkNet) {
++		return;
++	}
++	if (linkNet->started) {
++		pthread_mutex_lock(&linkNet->mutex);
++		linkNet->stop = true;
++		pthread_cond_broadcast(&linkNet->pushed);
++		pthread_mutex_unlock(&linkNet->mutex);
++		pthread_join(linkNet->thread, NULL);
++		linkNet->started = false;
++	}
++}
++
++static void freeLinkNet(void) {
++	if (!linkNet) {
++		return;
++	}
++	pthread_mutex_destroy(&linkNet->mutex);
++	pthread_cond_destroy(&linkNet->pushed);
++	MutexDeinit(&linkNet->sync.videoFrameMutex);
++	ConditionDeinit(&linkNet->sync.videoFrameAvailableCond);
++	ConditionDeinit(&linkNet->sync.videoFrameRequiredCond);
++	MutexDeinit(&linkNet->sync.audioBufferMutex);
++	ConditionDeinit(&linkNet->sync.audioRequiredCond);
++	free(linkNet->shown[0]);
++	free(linkNet->shown[1]);
++	free(linkNet);
++	linkNet = NULL;
++}
++
+ static void destroyLinkSession(void) {
+ 	if (!linkSession) {
+ 		return;
+ 	}
+ 
++	destroyLinkNet();
++
+ 	destroyGLES2Display();
+ 
+ 	if (renderer->audio.core) {
+@@ -143,6 +487,7 @@ static void destroyLinkSession(void) {
+ 	GBASIOLockstepCoordinatorDeinit(&linkSession->coordinator);
+ 	free(linkSession);
+ 	linkSession = NULL;
++	freeLinkNet();
+ 	renderer->core = NULL;
+ }
+ 
+@@ -225,14 +570,14 @@ EMSCRIPTEN_KEEPALIVE bool screenshot(char* fileName) {
+ }
+ 
+ EMSCRIPTEN_KEEPALIVE void buttonPress(int id) {
+-	struct mCore* core = activeInputCore();
++	struct mCore* core = linkNet && !linkNet->here ? NULL : activeInputCore();
+ 	if (core) {
+ 		core->addKeys(core, 1 << id);
+ 	}
+ }
+ 
+ EMSCRIPTEN_KEEPALIVE void buttonUnpress(int id) {
+-	struct mCore* core = activeInputCore();
++	struct mCore* core = linkNet && !linkNet->here ? NULL : activeInputCore();
+ 	if (core) {
+ 		core->clearKeys(core, 1 << id);
+ 	}
+@@ -292,6 +637,13 @@ EMSCRIPTEN_KEEPALIVE void setMainLoopTiming(int mode, int value) {
+ 
+ // full handling of fast forward, interrupts and thread logic included
+ void updateFastForward(double multiplier) {
++	if (linkNet) {
++		if (linkNet->here && multiplier != 0) {
++			linkNet->sync.fpsTarget = (double) renderer->baseFpsTarget * multiplier;
++		}
++		return;
++	}
++
+ 	if (linkSession && linkSession->running) {
+ 		for (int i = 0; i < linkSession->playerCount; ++i) {
+ 			struct mCore* core = linkSession->cores[i];
+@@ -764,6 +1116,10 @@ static bool setupLinkCore(int index, const char* romPath, const char* savePathOv
+ 	mCoreAutoloadPatch(core);
+ 	mSDLInitBindingsGBA(&core->inputMap);
+ 
++	if (linkSession->isGB) {
++		// Without the frame around some games, both consoles have the same size.
++		((struct GB*) core->board)->video.sgbBorders = false;
++	}
+ 	unsigned w, h;
+ 	core->currentVideoSize(core, &w, &h);
+ 	linkSession->outputBuffers[index] = calloc(w * h, sizeof(mColor));
+@@ -778,21 +1134,56 @@ static bool setupLinkCore(int index, const char* romPath, const char* savePathOv
+ 
+ 	mLockstepThreadUserInit(&linkSession->users[index].d, NULL);
+ 	linkSession->users[index].requestedId = index;
+-	linkSession->users[index].d.d.requestedId = linkRequestedId;
+-	GBASIOLockstepDriverCreate(&linkSession->sioDrivers[index], &linkSession->users[index].d.d);
+-	GBASIOLockstepCoordinatorAttach(&linkSession->coordinator, &linkSession->sioDrivers[index]);
+-	core->setPeripheral(core, mPERIPH_GBA_LINK_PORT, &linkSession->sioDrivers[index].d);
++	if (linkNet) {
++		linkSession->users[index].d.d.sleep = netSleep;
++		linkSession->users[index].d.d.wake = netWake;
++		core->setSync(core, &linkNet->sync);
++	}
++	if (linkNet && !linkNet->here) {
++		core->rtc.override = RTC_FAKE_EPOCH;
++		core->rtc.value = linkNetEpoch;
++		if (index != linkNet->local) {
++			// Nobody sees it here, and drawing is much of the work.
++			mCoreConfigSetDefaultIntValue(&core->config, "frameskip", 1 << 30);
++			core->reloadConfigOption(core, "frameskip", &core->config);
++		}
++	}
++	if (linkSession->isGB) {
++		setupGBLink(index, core->board);
++	} else {
++		linkSession->users[index].d.d.requestedId = linkRequestedId;
++		GBASIOLockstepDriverCreate(&linkSession->sioDrivers[index], &linkSession->users[index].d.d);
++		GBASIOLockstepCoordinatorAttach(&linkSession->coordinator, &linkSession->sioDrivers[index]);
++		core->setPeripheral(core, mPERIPH_GBA_LINK_PORT, &linkSession->sioDrivers[index].d);
++	}
+ 
+ 	core->reset(core);
+ 	linkSession->cores[index] = core;
+ 	return true;
+ }
+ 
++static enum mPlatform romPlatform(const char* romPath) {
++	struct mCore* core = mCoreFind(romPath);
++	if (!core) {
++		return mPLATFORM_NONE;
++	}
++	const enum mPlatform platform = core->platform(core);
++	core->init(core);
++	core->deinit(core);
++	return platform;
++}
++
++static bool startLinkNet(const char* player1RomPath, const char* player1SavePath, const char* player2RomPath,
++                         const char* player2SavePath, int localPlayer, double epoch, bool here);
++
+ EMSCRIPTEN_KEEPALIVE bool linkLocalStartSession(const char* player1RomPath, const char* player1SavePath,
+                                                 const char* player2RomPath, const char* player2SavePath) {
+ 	if (!renderer || !player1RomPath || !player2RomPath) {
+ 		return false;
+ 	}
++	if (romPlatform(player1RomPath) == mPLATFORM_GB) {
++		return startLinkNet(player1RomPath, player1SavePath, player2RomPath, player2SavePath, 1, 0, true);
++	}
+ 
+ 	if (renderer->core && renderer->thread) {
+ 		quitGame();
+@@ -860,14 +1251,154 @@ EMSCRIPTEN_KEEPALIVE bool linkLocalStartSession(const char* player1RomPath, cons
+ 	return true;
+ }
+ 
++static bool startLinkNet(const char* player1RomPath, const char* player1SavePath, const char* player2RomPath,
++                         const char* player2SavePath, int localPlayer, double epoch, bool here) {
++	const enum mPlatform platform = romPlatform(player1RomPath);
++	if (platform == mPLATFORM_NONE || romPlatform(player2RomPath) != platform) {
++		return false;
++	}
++
++	if (renderer->core && renderer->thread) {
++		quitGame();
++	}
++	destroyLinkSession();
++	linkSession = calloc(1, sizeof(mEmscriptenLinkSession));
++	linkNet = calloc(1, sizeof(mEmscriptenLinkNet));
++	if (!linkSession || !linkNet) {
++		return false;
++	}
++	linkSession->playerCount = 2;
++	linkSession->activePlayer = localPlayer;
++	linkSession->running = true;
++	GBASIOLockstepCoordinatorInit(&linkSession->coordinator);
++
++	linkSession->isGB = platform == mPLATFORM_GB;
++	linkNetEpoch = epoch;
++	linkNet->local = localPlayer - 1;
++	linkNet->here = here;
++	pthread_mutex_init(&linkNet->mutex, NULL);
++	pthread_cond_init(&linkNet->pushed, NULL);
++	MutexInit(&linkNet->sync.videoFrameMutex);
++	ConditionInit(&linkNet->sync.videoFrameAvailableCond);
++	ConditionInit(&linkNet->sync.videoFrameRequiredCond);
++	MutexInit(&linkNet->sync.audioBufferMutex);
++	ConditionInit(&linkNet->sync.audioRequiredCond);
++	linkNet->sync.audioHighWater = 512;
++	linkNet->sync.fpsTarget = renderer->baseFpsTarget;
++
++	if (!setupLinkCore(0, player1RomPath, player1SavePath) || !setupLinkCore(1, player2RomPath, player2SavePath)) {
++		destroyLinkSession();
++		return false;
++	}
++	for (int i = 0; i < 2; ++i) {
++		linkNet->counter[i] = linkSession->cores[i]->frameCounter(linkSession->cores[i]);
++	}
++
++	struct mCore* core = linkSession->cores[linkNet->local];
++	unsigned w, h;
++	core->currentVideoSize(core, &w, &h);
++	renderer->core = core;
++	linkNet->shown[0] = calloc(w * h, sizeof(mColor));
++	linkNet->shown[1] = calloc(w * h, sizeof(mColor));
++	if (!linkNet->shown[0] || !linkNet->shown[1] || !mGLES2Init(renderer, w, h)) {
++		destroyLinkSession();
++		return false;
++	}
++	SDL_SetWindowSize(renderer->window, w, h);
++	EM_ASM(
++	    {
++		    const dpr = window.devicePixelRatio || 1;
++		    Module.canvas.width = $0 * dpr;
++		    Module.canvas.height = $1 * dpr;
++	    },
++	    w, h);
++
++	if (pthread_create(&linkNet->thread, NULL, netRun, NULL)) {
++		destroyLinkSession();
++		return false;
++	}
++	linkNet->started = true;
++
++	if (mSDLInitAudio(&renderer->audio, NULL)) {
++		renderer->audio.sync = &linkNet->sync;
++		renderer->audio.core = core;
++		mSDLResumeAudio(&renderer->audio);
++	}
++
++	emscripten_resume_main_loop();
++	return true;
++}
++
++// Runs both consoles here, following the buttons of both players. It does not move until
++// linkNetPush has given it those of the first frame. localPlayer is 1 or 2, and epoch the time
++// of the cartridges' clock, in ms: the same on both devices.
++EMSCRIPTEN_KEEPALIVE bool linkNetStart(const char* player1RomPath, const char* player1SavePath,
++                                       const char* player2RomPath, const char* player2SavePath, int localPlayer,
++                                       double epoch) {
++	if (!renderer || !player1RomPath || !player2RomPath || localPlayer < 1 || localPlayer > 2) {
++		return false;
++	}
++	return startLinkNet(player1RomPath, player1SavePath, player2RomPath, player2SavePath, localPlayer, epoch, false);
++}
++
++// The buttons of the next frame of a player, as a bit mask in the GBA's own order.
++EMSCRIPTEN_KEEPALIVE bool linkNetPush(int player, int keys) {
++	if (!linkNet || player < 1 || player > 2) {
++		return false;
++	}
++	const int index = player - 1;
++	const uint32_t frame = linkNet->known[index];
++	if (frame - linkNet->done[index] >= NET_RING) {
++		return false;
++	}
++	pthread_mutex_lock(&linkNet->mutex);
++	linkNet->keys[index][frame % NET_RING] = keys;
++	linkNet->known[index] = frame + 1;
++	pthread_cond_signal(&linkNet->pushed);
++	pthread_mutex_unlock(&linkNet->mutex);
++	return true;
++}
++
++EMSCRIPTEN_KEEPALIVE unsigned linkNetDone(int player) {
++	return linkNet && player >= 1 && player <= 2 ? linkNet->done[player - 1] : 0;
++}
++
++EMSCRIPTEN_KEEPALIVE unsigned linkNetKnown(int player) {
++	return linkNet && player >= 1 && player <= 2 ? linkNet->known[player - 1] : 0;
++}
++
++EMSCRIPTEN_KEEPALIVE unsigned linkNetWaits(void) {
++	return linkNet ? linkNet->waits : 0;
++}
++
++// What a console's memory looked like at a frame, to compare both devices.
++EMSCRIPTEN_KEEPALIVE unsigned linkNetHash(int player) {
++	return linkNet && player >= 1 && player <= 2 ? linkNet->hash[player - 1] : 0;
++}
++
++EMSCRIPTEN_KEEPALIVE unsigned linkNetHashFrame(int player) {
++	return linkNet && player >= 1 && player <= 2 ? linkNet->hashFrame[player - 1] : 0;
++}
++
++EMSCRIPTEN_KEEPALIVE void linkNetSetRate(double fps) {
++	if (linkNet && fps > 0) {
++		linkNet->sync.fpsTarget = fps;
++	}
++}
++
+ EMSCRIPTEN_KEEPALIVE void linkLocalStopSession(void) {
+ 	destroyLinkSession();
+ 	emscripten_resume_main_loop();
+ }
+ 
+ EMSCRIPTEN_KEEPALIVE void linkLocalSetActivePlayer(int player) {
+-	if (linkPlayerIndexValid(player)) {
+-		linkSession->activePlayer = player;
++	if ((linkNet && !linkNet->here) || !linkPlayerIndexValid(player)) {
++		return;
++	}
++	linkSession->activePlayer = player;
++	if (linkNet) {
++		renderer->audio.core = linkSession->cores[player - 1];
++	} else {
+ 		setLinkAudioPlayer(player);
+ 	}
+ }
+@@ -1174,7 +1705,7 @@ void runLoop() {
+ 			switch (event.type) {
+ 			case SDL_KEYDOWN:
+ 			case SDL_KEYUP:
+-				if (linkPlayerIndexValid(linkSession->activePlayer)) {
++				if ((!linkNet || linkNet->here) && linkPlayerIndexValid(linkSession->activePlayer)) {
+ 					struct mCore* core = linkSession->cores[linkSession->activePlayer - 1];
+ 					if (core) {
+ 						struct mCore* previousCore = renderer->core;
+@@ -1190,13 +1721,14 @@ void runLoop() {
+ 		if (linkPlayerIndexValid(linkSession->activePlayer)) {
+ 			int index = linkSession->activePlayer - 1;
+ 			struct mCore* core = linkSession->cores[index];
+-			if (core && linkSession->outputBuffers[index]) {
++			mColor* image = linkNet ? linkNet->shown[linkNet->front] : linkSession->outputBuffers[index];
++			if (core && image) {
+ 				if (renderer->showFpsCounter) {
+ 					drawFPSOverlayIntoOutputBuffer(2, 2, gOutputBufW, gOutputBufH,
+-					                               (uint8_t*) linkSession->outputBuffers[index],
++					                               (uint8_t*) image,
+ 					                               renderer->fpsCounter.fps);
+ 				}
+-				renderer->gl2.d.setImage(&renderer->gl2.d, VIDEO_LAYER_IMAGE, linkSession->outputBuffers[index]);
++				renderer->gl2.d.setImage(&renderer->gl2.d, VIDEO_LAYER_IMAGE, image);
+ 				renderer->gl2.d.drawFrame(&renderer->gl2.d);
+ 				renderer->gl2.d.swap(&renderer->gl2.d);
+ 			}
+diff --git a/src/platform/wasm/memory.c b/src/platform/wasm/memory.c
+index 7c6583d..87da6c4 100644
+--- a/src/platform/wasm/memory.c
++++ b/src/platform/wasm/memory.c
+@@ -6,9 +6,16 @@
+ #include <mgba-util/memory.h>
+ 
+ #include <malloc.h>
++#include <string.h>
+ 
+ void* anonymousMemoryMap(size_t size) {
+-	return memalign(4096, size);
++	// Everywhere else this memory comes from the system, already clean. Here it can hold what was
++	// there before, and two devices would not start the same.
++	void* memory = memalign(4096, size);
++	if (memory) {
++		memset(memory, 0, size);
++	}
++	return memory;
+ }
+ 
+ void mappedMemoryFree(void* memory, size_t size) {
+diff --git a/src/platform/wasm/mgba.d.ts b/src/platform/wasm/mgba.d.ts
+index 179b50a..29697e8 100644
+--- a/src/platform/wasm/mgba.d.ts
++++ b/src/platform/wasm/mgba.d.ts
+@@ -90,6 +90,23 @@ declare namespace mGBA {
+     player2: LinkLocalPlayerConfig;
+   };
+ 
++  export type LinkNetStartConfig = LinkLocalStartSessionConfig & {
++    /** Whose screen, sound and buttons are here. */
++    localPlayer: LinkPlayer;
++    /** What the cartridges' clock starts at, in ms: the same on both devices. */
++    epoch: number;
++  };
++
++  export type LinkNetStatus = {
++    /** Frames each console has finished. */
++    done: [number, number];
++    /** Frames of each player whose buttons are known. */
++    known: [number, number];
++    /** Times it had to wait for the other player's buttons. */
++    waits: number;
++    hashes: { frame: number; hash: number }[];
++  };
++
+   export type LinkLocalStatus = {
+     /** Whether the local link cable session is currently running. */
+     running: boolean;
+@@ -418,6 +435,24 @@ declare namespace mGBA {
+      */
+     linkLocalSetActivePlayer(player: LinkPlayer): void;
+ 
++    /**
++     * Runs both consoles of a link cable here, following the buttons of both players, so that
++     * another device given the same ones runs exactly the same. It waits for linkNetPush.
++     */
++    linkNetStart(options: LinkNetStartConfig): boolean;
++
++    /**
++     * Gives the buttons of the next frame of a player, as a bit mask in the GBA's own order:
++     * A, B, Select, Start, Right, Left, Up, Down, R, L. False if it has too many already.
++     */
++    linkNetPush(player: LinkPlayer, keys: number): boolean;
++
++    /** Frames per second it aims for. */
++    linkNetSetRate(fps: number): void;
++
++    /** How far each console is, and what its memory looked like at a frame. */
++    linkNetStatus(): LinkNetStatus;
++
+     /**
+      * Gets the current local link cable session status, contains the active player and whether a local link cable session is currently running.
+      */
+diff --git a/src/platform/wasm/pre.js b/src/platform/wasm/pre.js
+index 1d21683..4e4dd6d 100644
+--- a/src/platform/wasm/pre.js
++++ b/src/platform/wasm/pre.js
+@@ -666,6 +666,50 @@ Module.linkLocalStartSession = ({ player1, player2 }) => {
+   return didStart;
+ };
+ 
++Module.linkNetStart = ({ player1, player2, localPlayer, epoch }) => {
++  linkLocalSession = undefined;
++
++  const linkNetStart = cwrap("linkNetStart", "boolean", [
++    "string",
++    "string",
++    "string",
++    "string",
++    "number",
++    "number",
++  ]);
++  const didStart = linkNetStart(
++    player1.romPath,
++    player1.savePath ?? "",
++    player2.romPath,
++    player2.savePath ?? "",
++    localPlayer,
++    epoch,
++  );
++  if (didStart) {
++    const session = [player1, player2].map((player) => ({
++      romPath: player.romPath,
++      savePath: player.savePath || linkLocalDefaultSaveName(player.romPath),
++    }));
++    linkLocalSession = { player1: session[0], player2: session[1] };
++    Module.gameName = session[localPlayer - 1].romPath;
++    Module.saveName = session[localPlayer - 1].savePath;
++  }
++  return didStart;
++};
++
++// Called for every frame: straight to the core.
++Module.linkNetPush = (player, keys) => !!Module._linkNetPush(player, keys);
++Module.linkNetSetRate = (fps) => Module._linkNetSetRate(fps);
++Module.linkNetStatus = () => ({
++  done: [Module._linkNetDone(1), Module._linkNetDone(2)],
++  known: [Module._linkNetKnown(1), Module._linkNetKnown(2)],
++  waits: Module._linkNetWaits(),
++  hashes: [1, 2].map((player) => ({
++    frame: Module._linkNetHashFrame(player) >>> 0,
++    hash: Module._linkNetHash(player) >>> 0,
++  })),
++});
++
+ Module.linkLocalStopSession = () => {
+   const linkLocalStopSession = cwrap("linkLocalStopSession", null, []);
+   linkLocalStopSession();

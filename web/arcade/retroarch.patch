@@ -1,0 +1,50 @@
+diff --git a/Makefile.emulatorjs b/Makefile.emulatorjs
+index b5862b3..6efb5e3 100644
+--- a/Makefile.emulatorjs
++++ b/Makefile.emulatorjs
+@@ -306,7 +306,7 @@ else ifeq ($(LIGHT_DEBUG), 1)
+    LDFLAGS += -O2 -g -s ASSERTIONS=1
+    CFLAGS += -O2 -g
+ else
+-   LDFLAGS += -O3
++   LDFLAGS += -O3 --profiling-funcs $(EXTRA_LD)
+    # WARNING: some optimizations can break some cores (ex: LTO breaks tyrquake)
+    ifeq ($(LTO), 1)
+       LDFLAGS += -flto
+diff --git a/emulatorjs/build-emulatorjs.sh b/emulatorjs/build-emulatorjs.sh
+index 3c05ecf..a7ea342 100755
+--- a/emulatorjs/build-emulatorjs.sh
++++ b/emulatorjs/build-emulatorjs.sh
+@@ -63,7 +63,7 @@ lastGles=0
+ 
+ largeStack=("mupen64plus_next" "azahar")
+ useOpenAL=()
+-largeHeap=("mupen64plus_next" "picodrive" "pcsx_rearmed" "genesis_plus_gx" "genesis_plus_gx_wide" "mednafen_psx" "mednafen_psx_hw" "parallel_n64" "ppsspp" "azahar")
++largeHeap=("mupen64plus_next" "picodrive" "pcsx_rearmed" "genesis_plus_gx" "genesis_plus_gx_wide" "mednafen_psx" "parallel_n64" "ppsspp" "azahar")
+ needsGles3=("ppsspp" "azahar")
+ needsThreads=("ppsspp" "azahar")
+ largeThreads=("ppsspp" "azahar")
+@@ -78,7 +78,7 @@ for f in $(ls -v *_emscripten.bc); do
+   wasm=1
+   gles3=1
+   stack_mem=4194304 # 4mb
+-  heap_mem=134217728 # 128mb
++  heap_mem=${CORE_HEAP:-134217728} # 128mb
+   pthread=0
+   chd=1
+   threads=0
+diff --git a/runloop.c b/runloop.c
+index 64da4e2..dc37d3d 100644
+--- a/runloop.c
++++ b/runloop.c
+@@ -6904,9 +6904,7 @@ static enum runloop_state_enum runloop_check_state(
+                else
+ #endif
+                {
+-                  const char *_msg = msg_hash_to_str(MSG_SLOW_MOTION);
+-                  runloop_msg_queue_push(_msg, strlen(_msg), 1, 1, false, NULL,
+-                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
++                  /* Onoke: no notice. A room slows a device down for a moment, so that the others catch up. */
+                }
+             }
+          }

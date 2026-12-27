@@ -1,0 +1,79 @@
+diff --git a/src/burner/libretro/Makefile b/src/burner/libretro/Makefile
+index 3ce182e..e855eb7 100644
+--- a/src/burner/libretro/Makefile
++++ b/src/burner/libretro/Makefile
+@@ -394,6 +394,8 @@ else ifneq (,$(filter $(platform), ngc wii wiiu))
+ # Emscripten
+ else ifeq ($(platform), emscripten)
+ 	TARGET := $(TARGET_NAME)_libretro_$(platform).bc
++	CFLAGS += -include $(LIBRETRO_DIR)/onoke_net.h
++	CXXFLAGS += -include $(LIBRETRO_DIR)/onoke_net.h
+ 	ENDIANNESS_DEFINES := -DLSB_FIRST
+ 	INCLUDE_7Z_SUPPORT = 0
+ 	EXTERNAL_ZLIB = 1
+diff --git a/src/burner/libretro/Makefile.common b/src/burner/libretro/Makefile.common
+index f1d6cf4..d93c3e0 100644
+--- a/src/burner/libretro/Makefile.common
++++ b/src/burner/libretro/Makefile.common
+@@ -324,6 +324,7 @@ SOURCES_CXX += $(LIBRETRO_DIR)/libretro.cpp \
+ 	$(LIBRETRO_DIR)/ips_manager.cpp \
+ 	$(LIBRETRO_DIR)/romdata.cpp
+ 
++SOURCES_C += $(LIBRETRO_DIR)/onoke_net.c
+ SOURCES_C += $(UGUI_DIR)/ugui.c \
+ 	$(UGUI_DIR)/ugui_textbox.c \
+ 	$(UGUI_DIR)/font_8x8.c \
+diff --git a/src/burner/libretro/libretro.cpp b/src/burner/libretro/libretro.cpp
+index b68f62f..ffc5d89 100644
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -46,8 +46,8 @@ static void log_dummy(enum retro_log_level level, const char *fmt, ...) { }
+ 
+ retro_log_printf_t log_cb = log_dummy;
+ retro_environment_t environ_cb;
+-static retro_video_refresh_t video_cb;
+-static retro_audio_sample_batch_t audio_batch_cb;
++retro_video_refresh_t video_cb;
++retro_audio_sample_batch_t audio_batch_cb;
+ 
+ static unsigned libretro_msg_interface_version = 0;
+ 
+@@ -2310,10 +2310,14 @@ static int retro_dat_romset_path(const struct retro_game_info* info)
+ 	return nRet;
+ }
+ 
++extern "C" void onoke_net_opening(const char *path);
++extern "C" int cpu_getcurrentframe(void) { return nCurrentFrame; }
++
+ bool retro_load_game(const struct retro_game_info *info)
+ {
+ 	if (!info)
+ 		return false;
++	onoke_net_opening(info->path);
+ 
+ 	INT32 nMode = retro_dat_romset_path(info);
+ 
+diff --git a/src/burner/libretro/retro_input.cpp b/src/burner/libretro/retro_input.cpp
+index 2646637..946382a 100644
+--- a/src/burner/libretro/retro_input.cpp
++++ b/src/burner/libretro/retro_input.cpp
+@@ -20,7 +20,7 @@ INT32 nInputIntfMouseDivider = 1;
+ 
+ // libretro port logic
+ retro_input_state_t input_cb;
+-static retro_input_poll_t poll_cb;
++retro_input_poll_t poll_cb;
+ static unsigned nDiagInputHoldFrameDelay = 0;
+ static unsigned nSwitchCode = 0;
+ static unsigned nAxisNum = 0;
+@@ -3506,8 +3506,10 @@ void InputExit()
+ 
+ void retro_set_input_state(retro_input_state_t cb) { input_cb = cb; }
+ void retro_set_input_poll(retro_input_poll_t cb) { poll_cb = cb; }
++extern "C" void onoke_net_plugged(unsigned port, unsigned device);
+ void retro_set_controller_port_device(unsigned port, unsigned device)
+ {
++	onoke_net_plugged(port, device);
+ 	// Retroarch is ignoring what i want, so let's force valid values
+ 	if (nBurnDrvActive != ~0U)
+ 	{

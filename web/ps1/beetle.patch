@@ -1,0 +1,1016 @@
+diff --git a/Makefile b/Makefile
+index 1489f14..cc3458c 100644
+--- a/Makefile
++++ b/Makefile
+@@ -503,6 +503,11 @@ endif
+ 
+ include Makefile.common
+ 
++ifeq ($(platform), emscripten)
++   SOURCES_CXX += $(CORE_EMU_DIR)/wasm_jit.cpp
++   FLAGS += -DWASM_JIT $(WJ_FLAGS)
++endif
++
+ # https://github.com/libretro-mirrors/mednafen-git/blob/master/README.PORTING
+ MEDNAFEN_GCC_FLAGS = -fwrapv \
+                      -fsigned-char
+diff --git a/libretro.cpp b/libretro.cpp
+index b9ce511..9fa27d5 100644
+--- a/libretro.cpp
++++ b/libretro.cpp
+@@ -562,6 +562,11 @@ static struct
+ 
+ static unsigned DMACycleSteal = 0;   // Doesn't need to be saved in save states, since it's calculated in the ForceEventUpdates() call chain.
+ 
++unsigned PSX_GetDMACycleSteal(void)
++{
++   return DMACycleSteal;
++}
++
+ void PSX_SetDMACycleSteal(unsigned stealage)
+ {
+    if (stealage > 200) // Due to 8-bit limitations in the CPU core.
+@@ -731,6 +736,32 @@ bool MDFN_FASTCALL PSX_EventHandler(const int32_t timestamp)
+ }
+ 
+ 
++#ifdef WASM_JIT
++extern bool DMA_Idle(void);
++extern int DMA_State(void);
++extern int32_t GPU_NextVisible(bool dma);
++/* Events come every 128 cycles at most, but the DMA and GPU ones do nothing the CPU can notice while idle.
++ * They carry their own time and are caught up before any hardware access, so the CPU may run past them. */
++int32_t PSX_NextVisibleEvent(void)
++{
++   if(!Running)
++      return 0;
++   int32_t t = events[PSX_EVENT_CDC].event_time;
++   if(events[PSX_EVENT_TIMER].event_time < t) t = events[PSX_EVENT_TIMER].event_time;
++   if(events[PSX_EVENT_FIO].event_time < t) t = events[PSX_EVENT_FIO].event_time;
++   int d = DMA_State(); int32_t g = d < 2 ? GPU_NextVisible(d) : 0;
++   /* never before the events themselves: that is when things are done */
++   int32_t e = events[PSX_EVENT_GPU].event_time;
++   if(events[PSX_EVENT_DMA].event_time < e) e = events[PSX_EVENT_DMA].event_time;
++   if(!g || g < e)
++      g = e;
++#ifdef WJ_TRACE
++   { extern unsigned wasm_jit_why[8]; wasm_jit_why[d == 2 ? 0 : g < t ? (GPU_NextVisible(d) ? 1 : d ? 6 : 2) : t == events[PSX_EVENT_CDC].event_time ? 3 : t == events[PSX_EVENT_TIMER].event_time ? 4 : 5]++; }
++#endif
++   return g < t ? g : t;
++}
++#endif
++
+ void PSX_RequestMLExit(void)
+ {
+    Running = 0;
+@@ -3114,11 +3145,7 @@ bool retro_load_game_special(unsigned, const struct retro_game_info *, size_t)
+    return false;
+ }
+ 
+-#ifdef EMSCRIPTEN
+-static bool cdimagecache = true;
+-#else
+ static bool cdimagecache = false;
+-#endif
+ 
+ static bool boot = true;
+ 
+diff --git a/mednafen/cdrom/cdromif.cpp b/mednafen/cdrom/cdromif.cpp
+index 508b82b..fb44119 100644
+--- a/mednafen/cdrom/cdromif.cpp
++++ b/mednafen/cdrom/cdromif.cpp
+@@ -809,7 +809,7 @@ CDIF *CDIF_Open(bool *success, const char *path, const bool is_device, bool imag
+ {
+    CDAccess *cda = cdaccess_open_image(success, path, image_memcache);
+ 
+-#if HAVE_THREADS
++#if HAVE_THREADS && !defined(EMSCRIPTEN)
+    if(!image_memcache)
+       return new CDIF_MT(cda);
+ #endif /* HAVE_THREADS */
+diff --git a/mednafen/psx/cpu.cpp b/mednafen/psx/cpu.cpp
+index f11e243..aacbbdd 100644
+--- a/mednafen/psx/cpu.cpp
++++ b/mednafen/psx/cpu.cpp
+@@ -23,6 +23,9 @@
+ 
+ #include "psx.h"
+ #include "cpu.h"
++#ifdef WASM_JIT
++#include "wasm_jit.h"
++#endif
+ 
+ #include "../state_helpers.h"
+ #include "../math_ops.h"
+@@ -195,6 +198,9 @@ void PS_CPU::Power(void)
+  }
+ 
+  GTE_Power();
++#ifdef WASM_JIT
++ wasm_jit_lines_reset();
++#endif
+ }
+ 
+ int PS_CPU::StateAction(StateMem *sm, const unsigned load, const bool data_only)
+@@ -241,6 +247,9 @@ int PS_CPU::StateAction(StateMem *sm, const unsigned load, const bool data_only)
+ 
+  if(load)
+  {
++#ifdef WASM_JIT
++  wasm_jit_lines_reset();
++#endif
+ #ifdef HAVE_LIGHTREC
+   if(psx_dynarec != DYNAREC_DISABLED) {
+    if(lightrec_state) {
+@@ -306,6 +315,9 @@ void PS_CPU::SetBIU(uint32 val)
+ 
+  if((BIU ^ old_BIU) & 0x800)
+  {
++#ifdef WASM_JIT
++  wasm_jit_lines_reset();
++#endif
+   if(BIU & 0x800)	// ICache enabled
+   {
+    for(unsigned i = 0; i < 1024; i++)
+@@ -483,6 +495,9 @@ INLINE void PS_CPU::WriteMemory(pscpu_timestamp_t &timestamp, uint32 address, ui
+  {
+   if(BIU & BIU_ENABLE_ICACHE_S1)	// Instruction cache is enabled/active
+   {
++#ifdef WASM_JIT
++   wasm_jit_line[(address & 0xFF0) >> 4] = 0;
++#endif
+    if(BIU & (BIU_TAG_TEST_MODE | BIU_INVALIDATE_MODE | BIU_LOCK_MODE))
+    {
+     const uint8 valid_bits = (BIU & BIU_TAG_TEST_MODE) ? ((value << ((address & 0x3) * 8)) & 0x0F) : 0x00;
+@@ -553,6 +568,9 @@ INLINE uint32 PS_CPU::ReadInstruction(pscpu_timestamp_t &timestamp, uint32 addre
+   else
+   {
+    __ICache *ICI = &ICache[((address & 0xFF0) >> 2)];
++#ifdef WASM_JIT
++   wasm_jit_line[(address & 0xFF0) >> 4] = 0;
++#endif
+    const uint8 *FMP = (uint8*)(FastMap[(address & 0xFFFFFFF0) >> FAST_MAP_SHIFT] + (address & 0xFFFFFFF0));
+ 
+    // | 0x2 to simulate (in)validity bits.
+@@ -639,6 +657,11 @@ uint32 NO_INLINE PS_CPU::Exception(uint32 code, uint32 PC, const uint32 NP, cons
+  return(handler);
+ }
+ 
++#ifdef WASM_JIT
++#define WASM_JIT_JUMPED jit_try = 1;
++#else
++#define WASM_JIT_JUMPED
++#endif
+ #define BACKING_TO_ACTIVE			\
+ 	PC = BACKED_PC;				\
+ 	new_PC = BACKED_new_PC;			\
+@@ -670,10 +693,19 @@ pscpu_timestamp_t PS_CPU::RunReal(pscpu_timestamp_t timestamp_in)
+  
+  //printf("%d %d\n", gte_ts_done, muldiv_ts_done);
+ 
++#ifdef WJ_TRACE
++ if(!wasm_jit_ref)
++#endif
++ {
+  gte_ts_done += timestamp;
+  muldiv_ts_done += timestamp;
++ }
+ 
+  BACKING_TO_ACTIVE;
++#ifdef WASM_JIT
++ const bool jit_ok = !DebugMode && !BIOSPrintMode && !ILHMode && !PGXP_GetModes();
++ int jit_try = 1;
++#endif
+ 
+ #if defined(HAVE_LIGHTREC) && defined(LIGHTREC_DEBUG)
+  u32 oldpc = PC;
+@@ -684,6 +716,31 @@ pscpu_timestamp_t PS_CPU::RunReal(pscpu_timestamp_t timestamp_in)
+   //printf("Running: %d %d\n", timestamp, next_event_ts);
+   while(MDFN_LIKELY(timestamp < next_event_ts))
+   {
++#ifdef WJ_TRACE
++   if(wasm_jit_ref)
++   {
++    if(timestamp > wasm_jit_ref_ts || (timestamp == wasm_jit_ref_ts && PC == wasm_jit_ref_pc && BDBT == wasm_jit_ref_bdbt && LDWhich == wasm_jit_ref_ld))
++    {
++     ACTIVE_TO_BACKING;
++     return timestamp;
++    }
++    jit_try = 0;
++   }
++#endif
++#ifdef WASM_JIT
++   if(jit_try && !BDBT)
++   {
++    jit_try = 0;
++    if(jit_ok)
++    {
++     ACTIVE_TO_BACKING;
++     timestamp = wasm_jit_run(this, timestamp, &jit_try);
++     BACKING_TO_ACTIVE;
++     if(timestamp >= next_event_ts)
++      continue;
++    }
++   }
++#endif
+    uint32 instr;
+    uint32 opf;
+ 
+@@ -773,6 +830,7 @@ pscpu_timestamp_t PS_CPU::RunReal(pscpu_timestamp_t timestamp_in)
+ 	 PC = new_PC;						\
+ 	 new_PC += 4;						\
+ 	 BDBT = 2;						\
++	 WASM_JIT_JUMPED						\
+ 								\
+ 	 if(arg_dolink)						\
+ 	  GPR[(arg_linkreg)] = new_PC;				\
+@@ -2666,7 +2724,15 @@ pscpu_timestamp_t PS_CPU::Run(pscpu_timestamp_t timestamp_in, bool BIOSPrintMode
+  if(BIOSPrintMode)
+   return(RunReal<false, true, false>(timestamp_in));
+ #endif
++#ifdef WJ_TRACE
++ /* an indirect call cannot be inlined: the profile shows it apart */
++ static pscpu_timestamp_t (PS_CPU::*volatile rr)(pscpu_timestamp_t) = &PS_CPU::RunReal<false, false, false>;
++ timestamp_in = (this->*rr)(timestamp_in);
++ { extern void wasm_jit_trace(PS_CPU*, int32); wasm_jit_trace(this, timestamp_in); }
++ return(timestamp_in);
++#else
+  return(RunReal<false, false, false>(timestamp_in));
++#endif
+ }
+ 
+ void PS_CPU::SetCPUHook(void (*cpuh)(const pscpu_timestamp_t timestamp, uint32 pc), void (*addbt)(uint32 from, uint32 to, bool exception))
+diff --git a/mednafen/psx/cpu.h b/mednafen/psx/cpu.h
+index 78b5292..031ad03 100644
+--- a/mednafen/psx/cpu.h
++++ b/mednafen/psx/cpu.h
+@@ -66,6 +66,10 @@
+ 
+ class PS_CPU
+ {
++#ifdef WASM_JIT
++ friend struct PSXJit;
++ friend struct Gen;
++#endif
+  public:
+ 
+  PS_CPU() MDFN_COLD;
+diff --git a/mednafen/psx/dma.cpp b/mednafen/psx/dma.cpp
+index 27da2cd..57ae40b 100644
+--- a/mednafen/psx/dma.cpp
++++ b/mednafen/psx/dma.cpp
+@@ -521,6 +521,26 @@ static INLINE int32_t CalcNextEvent(int32_t next_event)
+    return(next_event);
+ }
+ 
++/* Nothing to move: DMA_Update() has no effect the CPU can notice */
++bool DMA_Idle(void)
++{
++   for(int i = 0; i < 7; i++)
++      if((DMACH[i].ChanControl & (1U << 24)) || DMACH[i].WordCounter)
++         return false;
++   return true;
++}
++
++/* 0 idle, 1 only the GPU's channel is on and waits for it, 2 working */
++int DMA_State(void)
++{
++   if(DMA_Idle())
++      return 0;
++   for(int i = 0; i < 7; i++)
++      if((i != 2 && (DMACH[i].ChanControl & (1U << 24))) || DMACH[i].WordCounter)
++         return 2;
++   return (DMACH[2].ChanControl & 0x601) == 0x401 && !GPU_DMACanWrite() ? 1 : 2;
++}
++
+ int32_t DMA_Update(const int32_t timestamp)
+ {
+    int32_t clocks, i;
+diff --git a/mednafen/psx/gpu.cpp b/mednafen/psx/gpu.cpp
+index 4ae61b0..678832b 100644
+--- a/mednafen/psx/gpu.cpp
++++ b/mednafen/psx/gpu.cpp
+@@ -1765,6 +1765,24 @@ TheEnd:
+    return(sys_timestamp + next_dt);
+ }
+ 
++extern bool TIMER_DotClocked(void);
++/* When the CPU can next notice something of the GPU by itself: the end of the line. 0 if it may be any time */
++int32_t GPU_NextVisible(bool dma)
++{
++   if(TIMER_DotClocked())
++      return 0;
++   int32_t line = GPU.lastts + std::max<int32>(1, (((int64)GPU.LineClockCounter << 16) - GPU.GPUClockCounter + GPU.GPUClockRatio - 1) / GPU.GPUClockRatio);
++   if(!GPU_BlitterFIFO.in_count && !dma)
++      return line;
++   /* still drawing, with a command waiting for it to end and no room for more: nothing moves until then */
++   if(GPU.DrawTimeAvail >= 0 || CalcFIFOReadyBit())
++      return 0;
++   if(!(GPU.InCmd & (INCMD_PLINE | INCMD_QUAD)) && (GPU.InCmd != INCMD_NONE || !GPU_BlitterFIFO.in_count || Commands[GPU_BlitterFIFO.Peek() >> 24].ss_cmd))
++      return 0;
++   int32_t rate = 2 << psx_gpu_overclock_shift;
++   return std::min<int32>(line, GPU.lastts + (-GPU.DrawTimeAvail + rate - 1) / rate);
++}
++
+ void GPU_StartFrame(EmulateSpecStruct *espec_arg)
+ {
+    GPU.sl_zero_reached = false;
+diff --git a/mednafen/psx/timer.cpp b/mednafen/psx/timer.cpp
+index e0a691a..f880331 100644
+--- a/mednafen/psx/timer.cpp
++++ b/mednafen/psx/timer.cpp
+@@ -323,6 +323,11 @@ void MDFN_FASTCALL TIMER_AddDotClocks(uint32_t count)
+       ClockTimer(0, count);
+ }
+ 
++bool TIMER_DotClocked(void)
++{
++   return Timers[0].Mode & 0x100;
++}
++
+ void TIMER_ClockHRetrace(void)
+ {
+    if(Timers[1].Mode & 0x100)
+diff --git a/pgxp/pgxp_gpu.c b/pgxp/pgxp_gpu.c
+index 35046d6..bf7fe7a 100644
+--- a/pgxp/pgxp_gpu.c
++++ b/pgxp/pgxp_gpu.c
+@@ -30,6 +30,10 @@
+ 
+ #include <math.h>
+ #include <string.h>
++#include <stdlib.h>
++#include <stdlib.h>
++#include <stdlib.h>
++#include <stdlib.h>
+ #include <assert.h>
+ 
+ /////////////////////////////////
+@@ -73,7 +77,7 @@ const unsigned int mode_write = 1;
+ const unsigned int mode_read = 2;
+ const unsigned int mode_fail = 3;
+ 
+-PGXP_value vertexCache[0x800 * 2][0x800 * 2];
++static PGXP_value (*vertexCache)[0x800 * 2] = NULL; /* 448 MB: allocated on first use */
+ 
+ unsigned int baseID = 0;
+ unsigned int lastID = 0;
+@@ -112,8 +116,13 @@ void PGXP_CacheVertex(short sx, short sy, const PGXP_value* _pVertex)
+ 		if (cacheMode != mode_write)
+ 		{
+ 			// Initialise cache on first use
+-			if (cacheMode == mode_init)
+-				memset(vertexCache, 0x00, sizeof(vertexCache));
++			if (!vertexCache)
++				vertexCache = (PGXP_value (*)[0x800 * 2])calloc(0x800 * 2, sizeof(*vertexCache));
++			if (!vertexCache)
++			{
++				cacheMode = mode_fail;
++				return;
++			}
+ 
+ 			// First vertex of write session (frame?)
+ 			cacheMode = mode_write;
+@@ -154,13 +163,9 @@ PGXP_value* PGXP_GetCachedVertex(short sx, short sy)
+ 	{
+ 		if (cacheMode != mode_read)
+ 		{
+-			if (cacheMode == mode_fail)
++			if (cacheMode == mode_fail || !vertexCache) /* nothing was cached */
+ 				return NULL;
+ 
+-			// Initialise cache on first use
+-			if (cacheMode == mode_init)
+-				memset(vertexCache, 0x00, sizeof(vertexCache));
+-
+ 			// First vertex of read session (frame?)
+ 			cacheMode = mode_read;
+ 		}
+diff --git a/rsx/rsx_lib_gl.cpp b/rsx/rsx_lib_gl.cpp
+index 2ce617a..cdf8687 100644
+--- a/rsx/rsx_lib_gl.cpp
++++ b/rsx/rsx_lib_gl.cpp
+@@ -262,6 +262,13 @@ struct DrawBuffer
+    /* Absolute offset of the 1st mapped element in the current
+     * buffer relative to the beginning of the GL storage. */
+    size_t map_start;
++#ifdef EMSCRIPTEN
++   /* WebGL cannot map buffers: vertices are gathered here and only
++    * the ones used are uploaded, once, right before drawing. */
++   T *staging;
++   /* Same for the indices of the draws that use them. */
++   GLuint index_id;
++#endif
+ };
+ 
+ struct GlRenderer {
+@@ -668,14 +675,36 @@ static void DrawBuffer_disable_attribute(DrawBuffer<T> *drawbuffer, const char*
+    drawbuffer->map_index += n;
+ #endif
+ 
++/* Hand the vertices written so far over to GL. The buffer must be bound. */
++template<typename T>
++static void DrawBuffer_unmap(DrawBuffer<T> *drawbuffer)
++{
++#ifdef EMSCRIPTEN
++   if (drawbuffer->map && drawbuffer->map_index)
++      glBufferData(GL_ARRAY_BUFFER, drawbuffer->map_index * sizeof(T),
++            drawbuffer->map, GL_STREAM_DRAW);
++#else
++   glUnmapBuffer(GL_ARRAY_BUFFER);
++#endif
++   drawbuffer->map = NULL;
++}
++
++/* The vertices of the last draw are done with. */
++template<typename T>
++static void DrawBuffer_advance(DrawBuffer<T> *drawbuffer)
++{
++#ifndef EMSCRIPTEN
++   drawbuffer->map_start += drawbuffer->map_index;
++#endif
++   drawbuffer->map_index  = 0;
++}
++
+ template<typename T>
+ static void DrawBuffer_draw(DrawBuffer<T> *drawbuffer, GLenum mode)
+ {
+    glBindBuffer(GL_ARRAY_BUFFER, drawbuffer->id);
+    /* Unmap the active buffer */
+-   glUnmapBuffer(GL_ARRAY_BUFFER);
+-
+-   drawbuffer->map = NULL;
++   DrawBuffer_unmap(drawbuffer);
+ 
+    /* The VAO needs to be bound now or else glDrawArrays
+     * errors out on some systems */
+@@ -685,8 +714,7 @@ static void DrawBuffer_draw(DrawBuffer<T> *drawbuffer, GLenum mode)
+    /* Length in number of vertices */
+    glDrawArrays(mode, drawbuffer->map_start, drawbuffer->map_index);
+ 
+-   drawbuffer->map_start += drawbuffer->map_index;
+-   drawbuffer->map_index  = 0;
++   DrawBuffer_advance(drawbuffer);
+ 
+    DrawBuffer_map__no_bind(drawbuffer);
+ }
+@@ -705,6 +733,11 @@ static void DrawBuffer_map__no_bind(DrawBuffer<T> *drawbuffer)
+    /* If we're already mapped something's wrong */
+    assert(drawbuffer->map == NULL);
+ 
++#ifdef EMSCRIPTEN
++   (void)offset_bytes;
++   (void)buffer_size;
++   m = drawbuffer->staging;
++#else
+    /* We don't have enough room left to remap 'capacity',
+     * start back from the beginning of the buffer. */
+    if (drawbuffer->map_start > 2 * drawbuffer->capacity)
+@@ -719,6 +752,7 @@ static void DrawBuffer_map__no_bind(DrawBuffer<T> *drawbuffer)
+          GL_MAP_INVALIDATE_RANGE_BIT);
+ 
+    assert(m != NULL);
++#endif
+ 
+    drawbuffer->map = reinterpret_cast<T *>(m);
+ }
+@@ -731,7 +765,14 @@ static void DrawBuffer_free(DrawBuffer<T> *drawbuffer)
+ 
+    /* Unmap the active buffer */
+    glBindBuffer(GL_ARRAY_BUFFER, drawbuffer->id);
++#ifdef EMSCRIPTEN
++   free(drawbuffer->staging);
++   drawbuffer->staging  = NULL;
++   glDeleteBuffers(1, &drawbuffer->index_id);
++   drawbuffer->index_id = 0;
++#else
+    glUnmapBuffer(GL_ARRAY_BUFFER);
++#endif
+ 
+    Program_free(drawbuffer->program);
+    glDeleteBuffers(1, &drawbuffer->id);
+@@ -873,7 +914,14 @@ static void DrawBuffer_new(DrawBuffer<T> *drawbuffer,
+     * sure the entire buffer is indexable. */
+    assert(drawbuffer->capacity * 3 <= 0xffff);
+ 
++#ifdef EMSCRIPTEN
++   (void)storage_size;
++   drawbuffer->staging  = (T*)malloc(capacity * element_size);
++   drawbuffer->index_id = 0;
++   glGenBuffers(1, &drawbuffer->index_id);
++#else
+    glBufferData(GL_ARRAY_BUFFER, storage_size, NULL, GL_DYNAMIC_DRAW);
++#endif
+ 
+    DrawBuffer_bind_attributes<T>(drawbuffer);
+ 
+@@ -940,6 +988,25 @@ static void Texture_init(
+    tex->height = height;
+ }
+ 
++#ifdef HAVE_OPENGLES3
++/* WebGL/GLES cannot read A1B5G5R5: give it the same colours as R5G5B5A1 */
++static uint16_t *vram_to_5551(const uint16_t *vram, unsigned x, unsigned y, unsigned w, unsigned h)
++{
++   static uint16_t out[VRAM_PIXELS];
++   for (unsigned j = 0; j < h; j++)
++   {
++      const uint16_t *s = vram + (size_t)(y + j) * VRAM_WIDTH_PIXELS + x;
++      uint16_t *d       = out + (size_t)j * w;
++      for (unsigned i = 0; i < w; i++)
++      {
++         const uint16_t v = s[i];
++         d[i] = (uint16_t)((v << 11) | ((v & 0x3E0) << 1) | ((v >> 9) & 0x3E) | (v >> 15));
++      }
++   }
++   return out;
++}
++#endif
++
+ static void Texture_set_sub_image_window(
+       struct Texture *tex,
+       uint16_t top_left[2],
+@@ -957,6 +1024,16 @@ static void Texture_set_sub_image_window(
+    /* TODO - Am I indexing data out of bounds? */
+    uint16_t* sub_data = &( data[index] );
+ 
++#ifdef HAVE_OPENGLES3
++   if (x >= VRAM_WIDTH_PIXELS || y >= VRAM_HEIGHT)
++      return;
++   if (x + resolution[0] > VRAM_WIDTH_PIXELS)
++      resolution[0] = VRAM_WIDTH_PIXELS - x;
++   if (y + resolution[1] > VRAM_HEIGHT)
++      resolution[1] = VRAM_HEIGHT - y;
++   sub_data = vram_to_5551(data, x, y, resolution[0], resolution[1]);
++   row_len  = resolution[0];
++#endif
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint) row_len);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glBindTexture(GL_TEXTURE_2D, tex->id);
+@@ -1023,13 +1100,22 @@ static void GlRenderer_draw(GlRenderer *renderer)
+ 
+    /* Bind and unmap the command buffer */
+    glBindBuffer(GL_ARRAY_BUFFER, renderer->command_buffer->id);
+-   glUnmapBuffer(GL_ARRAY_BUFFER);
++   DrawBuffer_unmap(renderer->command_buffer);
+ 
+    /* The VAO needs to be bound here or the glDrawElements calls
+     * will error out on some systems */
+    glBindVertexArray(renderer->command_buffer->vao);
+ 
+-   renderer->command_buffer->map = NULL;
++#ifdef EMSCRIPTEN
++   /* One upload for every batch. Client-side indices would be uploaded by
++    * Emscripten batch by batch, in the middle of the render pass, which tiled
++    * GPUs (iPhone) pay for by storing and reloading the whole target. */
++   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, renderer->command_buffer->index_id);
++   if (renderer->vertex_index_pos)
++      glBufferData(GL_ELEMENT_ARRAY_BUFFER,
++            renderer->vertex_index_pos * sizeof(GLushort),
++            renderer->vertex_indices, GL_STREAM_DRAW);
++#endif
+ 
+    if (!renderer->batches.empty())
+       renderer->batches.back().count = renderer->vertex_index_pos
+@@ -1055,6 +1141,14 @@ static void GlRenderer_draw(GlRenderer *renderer)
+       bool opaque = it->opaque;
+       if (renderer->command_buffer->program)
+          glUniform1ui(renderer->command_buffer->program->uniforms["draw_semi_transparent"], !opaque);
++      const bool native_depth = renderer->internal_color_depth == 16;
++      if (renderer->command_buffer->program)
++         glUniform1ui(renderer->command_buffer->program->uniforms["set_mask_bit"], it->set_mask);
++      if (renderer->command_buffer->program)
++         glUniform1ui(renderer->command_buffer->program->uniforms["truncate_color"], !native_depth ? 0 :
++               !opaque && it->transparency_mode == SemiTransparencyMode_AddQuarterSource ? 2 : 1);
++      /* A bit less than a half, so that halves are rounded down */
++      glBlendColor(0.25, 0.25, 0.25, native_depth ? 0.496 : 0.5);
+       if (opaque)
+          glDisable(GL_BLEND);
+       else
+@@ -1104,14 +1198,19 @@ static void GlRenderer_draw(GlRenderer *renderer)
+           * must be handled by the caller. This is because this command
+           * can be called several times on the same buffer (i.e. multiple
+           * draw calls between the prepare/finalize) */
+-         glDrawElements(it->draw_mode, it->count, GL_UNSIGNED_SHORT, &renderer->vertex_indices[it->first]);
++         {
++#ifdef EMSCRIPTEN
++            glDrawElements(it->draw_mode, it->count, GL_UNSIGNED_SHORT, (void*)(it->first * sizeof(GLushort)));
++#else
++            glDrawElements(it->draw_mode, it->count, GL_UNSIGNED_SHORT, &renderer->vertex_indices[it->first]);
++#endif
++         }
+       }
+    }
+ 
+    glDisable(GL_STENCIL_TEST);
+ 
+-   renderer->command_buffer->map_start += renderer->command_buffer->map_index;
+-   renderer->command_buffer->map_index  = 0;
++   DrawBuffer_advance(renderer->command_buffer);
+    DrawBuffer_map__no_bind(renderer->command_buffer);
+ 
+    renderer->primitive_ordering = 0;
+@@ -1152,13 +1251,14 @@ static void GlRenderer_upload_textures(
+          // RGBA
+          // 16 bit unsigned short: R5 G5 B5 A1
+          // RRRRRGGGGGBBBBBA
++         (void*)vram_to_5551(pixel_buffer, top_left[0], top_left[1], dimensions[0], dimensions[1]));
+ #else
+          GL_UNSIGNED_SHORT_1_5_5_5_REV,
+          // ABGR
+          // 16 bit unsigned short: A1 B5 G5 R5
+          // ABBBBBGGGGGRRRRR
+-#endif
+          (void*)pixel_buffer);
++#endif
+ 
+    uint16_t x_start    = top_left[0];
+    uint16_t x_end      = x_start + dimensions[0];
+@@ -1994,6 +2094,120 @@ static bool retro_refresh_variables(GlRenderer *renderer)
+    return reconfigure_frontend;
+ }
+ 
++/* Areas of fb_out drawn since they were last copied to fb_texture, in blocks of
++ * 16x8 pixels. Games that use what they have just drawn as a texture (water, heat,
++ * blurs, shadows) need the copy before they read it, not at the end of the frame. */
++static uint64_t fb_dirty[VRAM_HEIGHT / 8];
++#ifdef RSX_COUNT_SYNCS
++extern "C" { int rsx_syncs; }
++#endif
++
++static uint64_t fb_dirty_mask(int x0, int x1)
++{
++   int a = x0 >> 4, b = (x1 - 1) >> 4;
++   return (~(uint64_t)0 >> (63 - b)) & (~(uint64_t)0 << a);
++}
++
++static bool fb_dirty_clip(int &x0, int &y0, int &x1, int &y1)
++{
++   if (x0 < 0) x0 = 0;
++   if (y0 < 0) y0 = 0;
++   if (x1 > VRAM_WIDTH_PIXELS) x1 = VRAM_WIDTH_PIXELS;
++   if (y1 > VRAM_HEIGHT) y1 = VRAM_HEIGHT;
++   return x0 < x1 && y0 < y1;
++}
++
++static void fb_dirty_add(int x0, int y0, int x1, int y1)
++{
++   if (!fb_dirty_clip(x0, y0, x1, y1))
++      return;
++   uint64_t m = fb_dirty_mask(x0, x1);
++   for (int y = y0 >> 3; y <= (y1 - 1) >> 3; y++)
++      fb_dirty[y] |= m;
++}
++
++/* A primitive about to be drawn, in coordinates without the drawing offset */
++static void fb_dirty_primitive(GlRenderer *renderer, const CommandVertex *v, unsigned count)
++{
++   float x0 = v[0].position[0], x1 = x0, y0 = v[0].position[1], y1 = y0;
++   for (unsigned i = 1; i < count; i++)
++   {
++      float x = v[i].position[0], y = v[i].position[1];
++      if (x < x0) x0 = x;
++      if (x > x1) x1 = x;
++      if (y < y0) y0 = y;
++      if (y > y1) y1 = y;
++   }
++   const DrawConfig &c = renderer->config;
++   int l = (int)x0 + c.draw_offset[0] - 1, r = (int)x1 + c.draw_offset[0] + 2;
++   int t = (int)y0 + c.draw_offset[1] - 1, b = (int)y1 + c.draw_offset[1] + 2;
++   if (l < c.draw_area_top_left[0]) l = c.draw_area_top_left[0];
++   if (t < c.draw_area_top_left[1]) t = c.draw_area_top_left[1];
++   if (r > c.draw_area_bot_right[0]) r = c.draw_area_bot_right[0];
++   if (b > c.draw_area_bot_right[1]) b = c.draw_area_bot_right[1];
++   fb_dirty_add(l, t, r, b);
++}
++
++static void fb_sync_area(GlRenderer *renderer, int x0, int y0, int x1, int y1)
++{
++   if (!fb_dirty_clip(x0, y0, x1, y1))
++      return;
++   uint64_t m = fb_dirty_mask(x0, x1), hit = 0;
++   int r0 = -1, r1 = -1;
++   for (int y = y0 >> 3; y <= (y1 - 1) >> 3; y++)
++      if (fb_dirty[y] & m)
++      {
++         hit |= fb_dirty[y] & m;
++         if (r0 < 0) r0 = y;
++         r1 = y;
++      }
++   if (!hit)
++      return;
++
++   if (!DRAWBUFFER_IS_EMPTY(renderer->command_buffer))
++      GlRenderer_draw(renderer);
++
++   int a = 0, b = 63;
++   while (!(hit >> a & 1)) a++;
++   while (!(hit >> b & 1)) b--;
++   GLint u = (GLint)renderer->internal_upscaling;
++   GLint x = a * 16, y = r0 * 8, xe = (b + 1) * 16, ye = (r1 + 1) * 8;
++   GLuint fb[2];
++   glGenFramebuffers(2, fb);
++   glBindFramebuffer(GL_READ_FRAMEBUFFER, fb[0]);
++   glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, renderer->fb_out.id, 0);
++   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb[1]);
++   glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, renderer->fb_texture.id, 0);
++   glDisable(GL_SCISSOR_TEST);
++   glBlitFramebuffer(x * u, y * u, xe * u, ye * u, x, y, xe, ye, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++   glEnable(GL_SCISSOR_TEST);
++   glDeleteFramebuffers(2, fb);
++#ifdef RSX_COUNT_SYNCS
++   rsx_syncs++;
++#endif
++
++   uint64_t done = fb_dirty_mask(x, xe);
++   for (int k = r0; k <= r1; k++)
++      fb_dirty[k] &= ~done;
++}
++
++/* Bring up to date the part of the texture page and palette that a primitive reads */
++static void fb_sync_texture(GlRenderer *renderer, const CommandVertex &v)
++{
++   if (!v.texture_blend_mode)
++      return;
++   int u0 = v.texture_limits[0], v0 = v.texture_limits[1], u1 = v.texture_limits[2], v1 = v.texture_limits[3];
++   if (renderer->tex_x_mask != 0xff || u0 > u1 || u1 > 255) { u0 = 0; u1 = 255; }
++   if (renderer->tex_y_mask != 0xff || v0 > v1 || v1 > 255) { v0 = 0; v1 = 255; }
++   int s = v.depth_shift, px = v.texture_page[0], py = v.texture_page[1];
++   int x0 = px + (u0 >> s), x1 = px + (u1 >> s) + 1;
++   fb_sync_area(renderer, x0, py + v0, x1, py + v1 + 1);
++   if (x1 > VRAM_WIDTH_PIXELS)
++      fb_sync_area(renderer, 0, py + v0, x1 - VRAM_WIDTH_PIXELS, py + v1 + 1);
++   if (s)
++      fb_sync_area(renderer, v.clut[0], v.clut[1], v.clut[0] + (s == 1 ? 256 : 16), v.clut[1] + 1);
++}
++
+ static void vertex_preprocessing(
+       GlRenderer *renderer,
+       CommandVertex *v,
+@@ -2006,6 +2220,9 @@ static void vertex_preprocessing(
+    if (!renderer)
+       return;
+ 
++   fb_sync_texture(renderer, v[0]);
++   fb_dirty_primitive(renderer, v, count);
++
+    bool is_semi_transparent = v[0].semi_transparent == 1;
+    bool is_textured         = v[0].texture_blend_mode != 0;
+    /* Textured semi-transparent polys can contain opaque texels (when
+@@ -2689,6 +2906,7 @@ void rsx_gl_finalize_frame(const void *fb, unsigned width,
+       }
+    }
+ 
++   memset(fb_dirty, 0, sizeof(fb_dirty));
+    /* TODO - Hack: copy fb_out back into fb_texture at the end of every
+     * frame to make offscreen rendering kinda sorta work. Very messy
+     * and slow. */
+@@ -3140,6 +3358,26 @@ void rsx_gl_push_line(
+    if (!renderer)
+       return;
+ 
++#ifdef EMSCRIPTEN
++   /* lines as quads */
++   {
++      const int dx = p1x - p0x, dy = p1y - p0y;
++      const bool wide = abs(dx) >= abs(dy);
++      if (wide ? dx < 0 : dy < 0)
++      {
++         int16_t t = p0x; p0x = p1x; p1x = t;
++         t = p0y; p0y = p1y; p1y = t;
++         uint32_t c = c0; c0 = c1; c1 = c;
++      }
++      const float ax = p0x, ay = p0y, bx = wide ? p1x + 1 : p1x, by = wide ? p1y : p1y + 1;
++      const float ox = wide ? 0 : 1, oy = wide ? 1 : 0;
++      rsx_gl_push_quad(ax, ay, 1.0, ax + ox, ay + oy, 1.0, bx, by, 1.0, bx + ox, by + oy, 1.0,
++            c0, c0, c1, c1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++            dither, blend_mode, mask_test, set_mask);
++      return;
++   }
++#endif
++
+    SemiTransparencyMode semi_transparency_mode = SemiTransparencyMode_Add;
+    bool semi_transparent = false;
+ 
+@@ -3314,6 +3552,7 @@ void rsx_gl_fill_rect(
+ 
+    uint16_t top_left[2]   = {x, y};
+    uint16_t dimensions[2] = {w, h};
++   fb_dirty_add(x, y, x + w, y + h);
+    uint8_t col[3]         = {(uint8_t) color, (uint8_t) (color >> 8), (uint8_t) (color >> 16)};
+ 
+    /* Draw pending commands */
+@@ -3358,9 +3597,9 @@ void rsx_gl_fill_rect(
+             0);
+ #endif
+ 
+-      glClearColor(   (float) col[0] / 255.0,
+-            (float) col[1] / 255.0,
+-            (float) col[2] / 255.0,
++      glClearColor(   renderer->internal_color_depth == 16 ? (float) (col[0] >> 3) / 31.0 : (float) col[0] / 255.0,
++            renderer->internal_color_depth == 16 ? (float) (col[1] >> 3) / 31.0 : (float) col[1] / 255.0,
++            renderer->internal_color_depth == 16 ? (float) (col[2] >> 3) / 31.0 : (float) col[2] / 255.0,
+             /* TODO - XXX Not entirely sure what happens to
+                the mask bit in fill_rect commands */
+             0.0);
+@@ -3399,6 +3638,7 @@ void rsx_gl_copy_rect(
+    renderer->set_mask          = mask_set_or != 0;
+    renderer->mask_test         = mask_eval_and != 0;
+ 
++   fb_dirty_add(dst_x, dst_y, dst_x + w, dst_y + h);
+    uint16_t source_top_left[2] = {src_x, src_y};
+    uint16_t target_top_left[2] = {dst_x, dst_y};
+    uint16_t dimensions[2]      = {w, h};
+@@ -3417,7 +3657,31 @@ void rsx_gl_copy_rect(
+    GLsizei new_w = (GLsizei) dimensions[0] * (GLsizei) upscale;
+    GLsizei new_h = (GLsizei) dimensions[1] * (GLsizei) upscale;
+ 
+-#ifdef NEW_COPY_RECT
++#ifdef EMSCRIPTEN
++   /* WebGL refuses to copy a texture onto itself */
++   GLuint copy_through, fb[2];
++   glActiveTexture(GL_TEXTURE0);
++   glGenTextures(1, &copy_through);
++   glBindTexture(GL_TEXTURE_2D, copy_through);
++   glTexStorage2D(GL_TEXTURE_2D, 1, renderer->internal_color_depth == 32 ? GL_RGBA8 : GL_RGB5_A1, new_w, new_h);
++   glBindTexture(GL_TEXTURE_2D, renderer->fb_texture.id);
++   glGenFramebuffers(2, fb);
++   glDisable(GL_SCISSOR_TEST);
++   for (int back = 0; back < 2; back++)
++   {
++      glBindFramebuffer(GL_READ_FRAMEBUFFER, fb[back]);
++      glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, back ? copy_through : renderer->fb_out.id, 0);
++      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb[!back]);
++      glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, back ? renderer->fb_out.id : copy_through, 0);
++      if (back)
++         glBlitFramebuffer(0, 0, new_w, new_h, new_dst_x, new_dst_y, new_dst_x + new_w, new_dst_y + new_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++      else
++         glBlitFramebuffer(new_src_x, new_src_y, new_src_x + new_w, new_src_y + new_h, 0, 0, new_w, new_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++   }
++   glEnable(GL_SCISSOR_TEST);
++   glDeleteFramebuffers(2, fb);
++   glDeleteTextures(1, &copy_through);
++#elif defined(NEW_COPY_RECT)
+    /* TODO/FIXME - buggy code!
+     *
+     * Dead or Alive/Tekken 3 (high-res interlaced game) has screen
+diff --git a/rsx/shaders_gl/command_fragment.glsl.h b/rsx/shaders_gl/command_fragment.glsl.h
+index ab05bcd..0a3a290 100644
+--- a/rsx/shaders_gl/command_fragment.glsl.h
++++ b/rsx/shaders_gl/command_fragment.glsl.h
+@@ -25,6 +25,12 @@ uniform uint dither_scaling;
+ // 0: Only draw opaque pixels, 1: only draw semi-transparent pixels
+ uniform uint draw_semi_transparent;
+ 
++// 1: truncate to the 5 bits of the framebuffer, 2: the same for a quarter of the color
++uniform uint truncate_color;
++
++// 1: set the mask bit of every pixel drawn
++uniform uint set_mask_bit;
++
+ //uniform uint mask_setor;
+ //uniform uint mask_evaland;
+ 
+@@ -74,15 +80,9 @@ uint rebuild_psx_color(vec4 color) {
+   uint b = uint(floor(color.b * 31. + 0.5));
+ 
+ )
+-#ifdef HAVE_OPENGLES3
+-STRINGIZE(
+-  return (r << 11) | (g << 6) | (b << 1) | a;
+-)
+-#else
+ STRINGIZE(
+   return (a << 15) | (b << 10) | (g << 5) | r;
+ )
+-#endif
+ STRINGIZE(
+ }
+ 
+@@ -100,7 +100,7 @@ vec4 reinterpret_color(vec4 color) {
+   uint pre_bits = rebuild_psx_color(color);
+ 
+   // interpret as 1555
+-  float a = float((pre_bits & 0x8000U) >> 15) / 31.;
++  float a = float((pre_bits & 0x8000U) >> 15);
+   float b = float((pre_bits & 0x7C00U) >> 10) / 31.;
+   float g = float((pre_bits & 0x3E0U) >> 5) / 31.;
+   float r = float(pre_bits & 0x1FU) / 31.;
+@@ -183,15 +183,9 @@ vec4 sample_texel(vec2 coords) {
+    }
+ 
+ )
+-#ifdef HAVE_OPENGLES3
+-STRINGIZE(
+-   return reinterpret_color(texel);
+-)
+-#else
+ STRINGIZE(
+    return texel;
+ )
+-#endif
+ STRINGIZE(
+ }
+ )
+@@ -911,6 +905,26 @@ STRINGIZE(
+    float dither = float(dither_offset) / 255.;
+ 
+    frag_color = color + vec4(dither, dither, dither, 0.);
++
++   if (set_mask_bit != 0U)
++      frag_color.a = 1.;
++
++   if (truncate_color != 0U) {
++      vec3 c5;
++      if (frag_texture_blend_mode == BLEND_MODE_RAW_TEXTURE)
++         c5 = floor(color.rgb * 31. + 0.5);
++      else {
++         // 8 bit color: a texel is 5 bits, a shading color of 128 leaves it as it is
++         vec3 c8 = color.rgb * 255.;
++         if (frag_texture_blend_mode == BLEND_MODE_TEXTURE_BLEND)
++            c8 = floor(color.rgb * (31. * 255. / 32.) + 0.02);
++         c5 = floor((clamp(c8 + float(dither_offset), 0., 255.) + 0.05) / 8.);
++      }
++      c5 = min(c5, 31.);
++      if (truncate_color == 2U)
++         c5 = floor(c5 / 4.) * 4.;
++      frag_color.rgb = c5 / 31.;
++   }
+ }
+ );
+ 
+diff --git a/rsx/shaders_gl/output_fragment.glsl.h b/rsx/shaders_gl/output_fragment.glsl.h
+index 1a41ff6..5af5985 100644
+--- a/rsx/shaders_gl/output_fragment.glsl.h
++++ b/rsx/shaders_gl/output_fragment.glsl.h
+@@ -25,15 +25,9 @@ static const char *output_fragment = GLSL_FRAGMENT(
+       uint b = uint(floor(color.b * 31. + 0.5));
+ 
+ )
+-#ifdef HAVE_OPENGLES3
+-STRINGIZE(
+-      return (r << 11) | (g << 6) | (b << 1) | a;
+-)
+-#else
+ STRINGIZE(
+       return (a << 15) | (b << 10) | (g << 5) | r;
+ )
+-#endif
+ STRINGIZE(
+    }
+ 
+diff --git a/input.cpp b/input.cpp
+index dfbb546..dec04d4 100644
+--- a/input.cpp
++++ b/input.cpp
+@@ -1,3 +1,6 @@
++#ifdef EMSCRIPTEN
++#include <emscripten.h>
++#endif
+ #include "libretro.h"
+ #include "mednafen/mednafen-types.h"
+ #include <math.h>
+@@ -1078,6 +1081,20 @@ void input_update(bool libretro_supports_bitmasks, retro_input_state_t input_sta
+       } // switch ( input_type[ iplayer ] )
+ 
+ 
++#ifdef EMSCRIPTEN
++      //
++      // -- The page: it gets the vibration and the Analog light, and returns 1 while
++      // its Analog button is pressed (web: src/features/emulator/dualShock.ts).
++
++      if ( input_type[ iplayer ] == RETRO_DEVICE_PS_DUALSHOCK )
++      {
++         p_input->u8[ 2 ] = EM_ASM_INT({
++            const f = globalThis.ONOKE_dualShock;
++            return f ? f($0, $1, $2, $3) : 0;
++         }, iplayer, p_input->u8[ 9 * 4 ], p_input->u8[ 9 * 4 + 1 ], p_input->u8[ 9 * 4 + 3 ]);
++      }
++#endif
++
+       //
+       // -- Rumble
+ 
+diff --git a/mednafen/psx/input/dualshock.cpp b/mednafen/psx/input/dualshock.cpp
+index 398753d..95a21ea 100644
+--- a/mednafen/psx/input/dualshock.cpp
++++ b/mednafen/psx/input/dualshock.cpp
+@@ -188,6 +188,10 @@ void InputDevice_DualShock::CheckManualAnaModeChange(void)
+          }
+          else
+             combo_anatoggle_counter = -1;
++
++         // The web's own Analog button (input.cpp), as well as the combination.
++         if(cur_ana_button_state && (cur_ana_button_state != prev_ana_button_state))
++            need_mode_toggle = true;
+       }  
+       else
+       {
+@@ -349,6 +353,7 @@ void InputDevice_DualShock::UpdateInput(const void *data)
+       //MDFN_en16lsb(rumb_dp, sneaky_weaky << 0);
+       MDFN_en32lsb<false>(&d8[4 + 32 + 0], sneaky_weaky << 0);
+    }
++   d8[4 + 32 + 3] = analog_mode; // the light, for the page
+ 
+    //printf("%d %d %d %d\n", axes[0][0], axes[0][1], axes[1][0], axes[1][1]);
+ 

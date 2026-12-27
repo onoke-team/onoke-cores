@@ -1,0 +1,68 @@
+diff --git a/emulatorjs/build-emulatorjs.sh b/emulatorjs/build-emulatorjs.sh
+index 3c05ecf..a7ea342 100755
+--- a/emulatorjs/build-emulatorjs.sh
++++ b/emulatorjs/build-emulatorjs.sh
+@@ -63,7 +63,7 @@ lastGles=0
+ 
+ largeStack=("mupen64plus_next" "azahar")
+ useOpenAL=()
+-largeHeap=("mupen64plus_next" "picodrive" "pcsx_rearmed" "genesis_plus_gx" "genesis_plus_gx_wide" "mednafen_psx" "mednafen_psx_hw" "parallel_n64" "ppsspp" "azahar")
++largeHeap=("mupen64plus_next" "picodrive" "pcsx_rearmed" "genesis_plus_gx" "genesis_plus_gx_wide" "mednafen_psx" "parallel_n64" "ppsspp" "azahar")
+ needsGles3=("ppsspp" "azahar")
+ needsThreads=("ppsspp" "azahar")
+ largeThreads=("ppsspp" "azahar")
+@@ -78,7 +78,7 @@ for f in $(ls -v *_emscripten.bc); do
+   wasm=1
+   gles3=1
+   stack_mem=4194304 # 4mb
+-  heap_mem=134217728 # 128mb
++  heap_mem=${CORE_HEAP:-134217728} # 128mb
+   pthread=0
+   chd=1
+   threads=0
+diff --git a/gfx/gfx_widgets.c b/gfx/gfx_widgets.c
+index b199994..878d043 100644
+--- a/gfx/gfx_widgets.c
++++ b/gfx/gfx_widgets.c
+@@ -1785,22 +1785,10 @@ void gfx_widgets_frame(void *data)
+             top_right_x_advance,
+             MSG_REWINDING);
+ 
+-   if (runloop_is_slowmotion)
+-   {
+-      top_right_x_advance -= gfx_widgets_draw_indicator(
+-            p_dispwidget,
+-            p_disp,
+-            dispctx,
+-            userdata,
+-            video_width,
+-            video_height,
+-            p_dispwidget->gfx_widgets_icons_textures[
+-            MENU_WIDGETS_ICON_SLOW_MOTION],
+-            (fps_show ? p_dispwidget->simple_widget_height : 0),
+-            top_right_x_advance,
+-            MSG_SLOW_MOTION);
+-      (void)top_right_x_advance;
+-   }
++   /* Onoke: nothing about slow motion. A room slows a device down for a moment, so that the
++      others catch up. */
++   (void)runloop_is_slowmotion;
++   (void)top_right_x_advance;
+ 
+    for (i = 0; i < ARRAY_SIZE(widgets); i++)
+    {
+diff --git a/runloop.c b/runloop.c
+index 64da4e2..dc37d3d 100644
+--- a/runloop.c
++++ b/runloop.c
+@@ -6904,9 +6904,7 @@ static enum runloop_state_enum runloop_check_state(
+                else
+ #endif
+                {
+-                  const char *_msg = msg_hash_to_str(MSG_SLOW_MOTION);
+-                  runloop_msg_queue_push(_msg, strlen(_msg), 1, 1, false, NULL,
+-                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
++                  /* Onoke: no notice. A room slows a device down for a moment, so that the others catch up. */
+                }
+             }
+          }

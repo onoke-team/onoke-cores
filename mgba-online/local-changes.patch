@@ -1,0 +1,528 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f0a9105..dd134c9 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1047,6 +1047,7 @@ endif()
+ 
+ if(BUILD_LIBRETRO)
+ 	file(GLOB RETRO_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/libretro/*.c)
++	list(APPEND RETRO_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/gba/sio/lockstep.c)
+ 	add_library(${BINARY_NAME}_libretro SHARED ${CORE_SRC} ${RETRO_SRC} ${CORE_VFS_SRC})
+ 	add_dependencies(${BINARY_NAME}_libretro ${BINARY_NAME}-version-info)
+ 	set_target_properties(${BINARY_NAME}_libretro PROPERTIES PREFIX "" COMPILE_DEFINITIONS "__LIBRETRO__;COLOR_16_BIT;COLOR_5_6_5;DISABLE_THREADING;MGBA_STANDALONE;${OS_DEFINES};${FUNCTION_DEFINES};ENABLE_VFS;MINIMAL_CORE=2")
+diff --git a/src/gb/core.c b/src/gb/core.c
+index fc5f80b..1ae62fc 100644
+--- a/src/gb/core.c
++++ b/src/gb/core.c
+@@ -1324,7 +1324,7 @@ static void _GBCoreEndVideoLog(struct mCore* core) {
+ #endif
+ 
+ struct mCore* GBCoreCreate(void) {
+-	struct GBCore* gbcore = malloc(sizeof(*gbcore));
++	struct GBCore* gbcore = calloc(1, sizeof(*gbcore));
+ 	struct mCore* core = &gbcore->d;
+ 	memset(&core->opts, 0, sizeof(core->opts));
+ 	core->cpu = NULL;
+diff --git a/src/gba/core.c b/src/gba/core.c
+index 720d126..d389cbe 100644
+--- a/src/gba/core.c
++++ b/src/gba/core.c
+@@ -1629,7 +1629,7 @@ static void _GBACoreEndVideoLog(struct mCore* core) {
+ #endif
+ 
+ struct mCore* GBACoreCreate(void) {
+-	struct GBACore* gbacore = malloc(sizeof(*gbacore));
++	struct GBACore* gbacore = calloc(1, sizeof(*gbacore));
+ 	struct mCore* core = &gbacore->d;
+ 	memset(&core->opts, 0, sizeof(core->opts));
+ 	core->cpu = NULL;
+diff --git a/src/platform/libretro/libretro.c b/src/platform/libretro/libretro.c
+index 065a9ec..ace849b 100644
+--- a/src/platform/libretro/libretro.c
++++ b/src/platform/libretro/libretro.c
+@@ -29,6 +29,10 @@
+ #include "libretro_core_options.h"
+ 
+ #define GB_SAMPLES 512
++
++extern bool onoke_gba_link_active(void);
++extern void onoke_gba_link_stop(void);
++extern void onoke_gba_link_run(retro_video_refresh_t videoCb, retro_audio_sample_batch_t audioCb);
+ /* An alpha factor of 1/180 is *somewhat* equivalent
+  * to calculating the average for the last 180
+  * frames, or 3 seconds of runtime... */
+@@ -539,6 +543,11 @@ void retro_deinit(void) {
+ }
+ 
+ void retro_run(void) {
++	if (onoke_gba_link_active()) {
++		inputPollCallback();
++		onoke_gba_link_run(videoCallback, audioCallback);
++		return;
++	}
+ 	if (deferredSetup) {
+ 		_doDeferredSetup();
+ 	}
+@@ -991,6 +1000,7 @@ bool retro_load_game(const struct retro_game_info* game) {
+ }
+ 
+ void retro_unload_game(void) {
++	onoke_gba_link_stop();
+ 	if (!core) {
+ 		return;
+ 	}
+diff --git a/src/platform/libretro/onoke_gba_link.c b/src/platform/libretro/onoke_gba_link.c
+new file mode 100644
+index 0000000..75d987a
+--- /dev/null
++++ b/src/platform/libretro/onoke_gba_link.c
+@@ -0,0 +1,449 @@
++/*
++ * Onoke: online 2-console GB / GBC / GBA Cable Link inside mgba_online_libretro,
++ * bit-for-bit compatible with baske-games-web (cores/mgba/mgba.patch + MgbaView.tsx).
++ *
++ * Runs both linked mCore instances in one thread inside retro_run() using:
++ *   - GBASIOLockstepCoordinator for GBA
++ *   - OnokeGBLink (exact port of mEmscriptenGBLink) for GB / GBC
++ *   - Identical memory/register FNV-1a hash every 120 frames (netHash / gbHash)
++ *   - Identical RTC_FAKE_EPOCH cartridge clock
++ *   - Lock-free SPSC key ring buffer (no threads required: works on macOS/Linux/Win/Switch)
++ */
++#include <stdatomic.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <mgba-util/vfs.h>
++#include <mgba/core/core.h>
++#include <mgba/core/lockstep.h>
++#include <mgba/core/version.h>
++#include <mgba/gba/interface.h>
++#include <mgba/internal/arm/arm.h>
++#include <mgba/internal/gba/gba.h>
++#include <mgba/internal/gba/memory.h>
++#include <mgba/internal/gba/sio.h>
++#include <mgba/internal/gba/sio/lockstep.h>
++#include <mgba/internal/gb/gb.h>
++#include <mgba/internal/gb/io.h>
++#include <mgba/internal/gb/sio.h>
++#include <mgba/internal/sm83/sm83.h>
++
++#include "libretro.h"
++
++#ifdef _WIN32
++#define ONOKE_EXPORT __declspec(dllexport)
++#else
++#define ONOKE_EXPORT __attribute__((visibility("default")))
++#endif
++
++#define NET_RING 1024
++#define NET_HASH_FRAMES 120
++#define GB_LINK_FRAME (GB_VIDEO_TOTAL_LENGTH * 2)
++#define GB_LINK_STEP (GB_LINK_FRAME / 264)
++#define AUDIO_BUF_FRAMES 2048
++
++typedef struct {
++	struct mLockstepUser d;
++	int requestedId;
++} OnokeLinkUser;
++
++typedef struct {
++	struct GBSIODriver d;
++	struct mTimingEvent stop;
++	struct mTimingEvent arrival;
++	uint32_t frameEnd;
++	uint8_t arriving;
++	bool starting;
++	uint32_t start;
++	int32_t length;
++} OnokeGBLink;
++
++typedef struct {
++	bool isGB;
++	int local; // 0 or 1
++	struct mCore* cores[2];
++	mColor* videoBuf[2];
++	unsigned width;
++	unsigned height;
++
++	struct GBASIOLockstepCoordinator coordinator;
++	struct GBASIOLockstepDriver sioDrivers[2];
++	OnokeLinkUser users[2];
++	OnokeGBLink gb[2];
++
++	uint16_t keys[2][NET_RING];
++	atomic_uint known[2];
++	atomic_uint done[2];
++	atomic_uint hash[2];
++	atomic_uint hashFrame[2];
++
++	bool asleep[2];
++	bool frameOpen[2];
++	uint32_t counter[2];
++	int16_t audioBuf[AUDIO_BUF_FRAMES * 2];
++} OnokeGbaLink;
++
++static OnokeGbaLink* g_link = NULL;
++
++static void netSleep(struct mLockstepUser* user) {
++	if (g_link) g_link->asleep[((OnokeLinkUser*) user)->requestedId] = true;
++}
++
++static void netWake(struct mLockstepUser* user) {
++	if (g_link) g_link->asleep[((OnokeLinkUser*) user)->requestedId] = false;
++}
++
++static int netRequestedId(struct mLockstepUser* user) {
++	return ((OnokeLinkUser*) user)->requestedId;
++}
++
++static uint32_t gbLinkTime(const OnokeGBLink* link) {
++	return mTimingCurrentTime(&link->d.p->p->timing);
++}
++
++static void gbLinkSchedule(OnokeGBLink* link, int32_t when) {
++	struct mTiming* timing = &link->d.p->p->timing;
++	mTimingDeschedule(timing, &link->stop);
++	mTimingSchedule(timing, &link->stop, when);
++}
++
++static void gbLinkStop(struct mTiming* timing, void* context, uint32_t cyclesLate) {
++	UNUSED(timing);
++	UNUSED(cyclesLate);
++	OnokeGBLink* link = context;
++	const int32_t left = (int32_t) (link->frameEnd - gbLinkTime(link));
++	gbLinkSchedule(link, left > 0 && left < GB_LINK_STEP ? left : GB_LINK_STEP);
++}
++
++static void gbLinkArrive(struct mTiming* timing, void* context, uint32_t cyclesLate) {
++	UNUSED(timing);
++	UNUSED(cyclesLate);
++	OnokeGBLink* link = context;
++	struct GB* gb = link->d.p->p;
++	const uint8_t sc = gb->memory.io[GB_REG_SC];
++	if (!GBRegisterSCIsEnable(sc) || GBRegisterSCIsShiftClock(sc)) {
++		return;
++	}
++	gb->memory.io[GB_REG_SB] = link->arriving;
++	gb->memory.io[GB_REG_SC] = GBRegisterSCClearEnable(sc);
++	gb->memory.io[GB_REG_IF] |= 1 << GB_IRQ_SIO;
++	GBUpdateIRQs(gb);
++}
++
++static bool gbLinkInit(struct GBSIODriver* driver) {
++	OnokeGBLink* link = (OnokeGBLink*) driver;
++	link->stop.context = link;
++	link->stop.name = "GB Link Stop";
++	link->stop.callback = gbLinkStop;
++	link->stop.priority = 0x80;
++	link->arrival.context = link;
++	link->arrival.name = "GB Link Arrival";
++	link->arrival.callback = gbLinkArrive;
++	link->arrival.priority = 0x31;
++	link->starting = false;
++	link->frameEnd = gbLinkTime(link) + GB_LINK_FRAME;
++	gbLinkSchedule(link, GB_LINK_STEP);
++	return true;
++}
++
++static void gbLinkDeinit(struct GBSIODriver* driver) {
++	OnokeGBLink* link = (OnokeGBLink*) driver;
++	mTimingDeschedule(&driver->p->p->timing, &link->stop);
++	mTimingDeschedule(&driver->p->p->timing, &link->arrival);
++}
++
++static void gbLinkWriteSB(struct GBSIODriver* driver, uint8_t value) {
++	UNUSED(driver);
++	UNUSED(value);
++}
++
++static uint8_t gbLinkWriteSC(struct GBSIODriver* driver, uint8_t value) {
++	OnokeGBLink* link = (OnokeGBLink*) driver;
++	link->starting = GBRegisterSCIsEnable(value) && GBRegisterSCIsShiftClock(value);
++	if (link->starting) {
++		link->start = gbLinkTime(link);
++		link->length = driver->p->period * (2 - driver->p->p->doubleSpeed) * 8;
++		gbLinkSchedule(link, 0);
++	}
++	return value;
++}
++
++static int gbLinkNext(void) {
++	return (int32_t) (gbLinkTime(&g_link->gb[0]) - gbLinkTime(&g_link->gb[1])) <= 0 ? 0 : 1;
++}
++
++static void gbLinkExchange(void) {
++	for (int i = 0; i < 2; ++i) {
++		OnokeGBLink* link = &g_link->gb[i];
++		OnokeGBLink* other = &g_link->gb[!i];
++		const uint32_t now = gbLinkTime(other);
++		if (!link->starting || (int32_t) (now - link->start) < 0) {
++			continue;
++		}
++		link->starting = false;
++		link->d.p->pendingSB = other->d.p->p->memory.io[GB_REG_SB];
++		other->arriving = link->d.p->p->memory.io[GB_REG_SB];
++		const int32_t left = (int32_t) (link->start + link->length - now);
++		struct mTiming* timing = &other->d.p->p->timing;
++		mTimingDeschedule(timing, &other->arrival);
++		mTimingSchedule(timing, &other->arrival, left > 0 ? left : 0);
++	}
++}
++
++static void setupGBLink(int index, struct GB* gb) {
++	OnokeGBLink* link = &g_link->gb[index];
++	memset(link, 0, sizeof(*link));
++	link->d.init = gbLinkInit;
++	link->d.deinit = gbLinkDeinit;
++	link->d.writeSB = gbLinkWriteSB;
++	link->d.writeSC = gbLinkWriteSC;
++	link->d.p = &gb->sio;
++	gb->sio.driver = &link->d;
++}
++
++static uint32_t gbHash(struct mCore* core) {
++	uint32_t hash = 2166136261u;
++	const struct GB* gb = core->board;
++	for (size_t i = 0; i < GB_SIZE_WORKING_RAM; ++i) {
++		hash = (hash ^ gb->memory.wram[i]) * 16777619u;
++	}
++	for (size_t i = 0; i < GB_SIZE_HRAM; ++i) {
++		hash = (hash ^ gb->memory.hram[i]) * 16777619u;
++	}
++	const struct SM83Core* cpu = core->cpu;
++	const uint16_t registers[] = { cpu->af, cpu->bc, cpu->de, cpu->hl, cpu->sp, cpu->pc };
++	for (int i = 0; i < 6; ++i) {
++		hash = (hash ^ registers[i]) * 16777619u;
++	}
++	return hash;
++}
++
++static uint32_t netHash(struct mCore* core) {
++	if (g_link->isGB) {
++		return gbHash(core);
++	}
++	uint32_t hash = 2166136261u;
++	const enum GBAMemoryRegion regions[] = { GBA_REGION_EWRAM, GBA_REGION_IWRAM };
++	for (int r = 0; r < 2; ++r) {
++		size_t size = 0;
++		const uint32_t* words = core->getMemoryBlock(core, regions[r], &size);
++		for (size_t i = 0; words && i < size / 4; ++i) {
++			hash = (hash ^ words[i]) * 16777619u;
++		}
++	}
++	const struct ARMCore* cpu = core->cpu;
++	for (int i = 0; i < 16; ++i) {
++		hash = (hash ^ (uint32_t) cpu->gprs[i]) * 16777619u;
++	}
++	return hash;
++}
++
++static enum mPlatform romPlatform(const char* romPath) {
++	struct mCore* core = mCoreFind(romPath);
++	if (!core) return mPLATFORM_NONE;
++	const enum mPlatform platform = core->platform(core);
++	core->init(core);
++	core->deinit(core);
++	return platform;
++}
++
++static bool setupCore(int index, const char* romPath, const char* savePath, double epochMs) {
++	struct mCore* core = mCoreFind(romPath);
++	if (!core) return false;
++	core->init(core);
++	mCoreInitConfig(core, NULL);
++
++	struct mCoreOptions opts = {
++		.useBios = false,
++		.skipBios = true,
++		.frameskip = (index != g_link->local) ? (1 << 30) : 0,
++		.audioBuffers = 1024,
++	};
++	mCoreConfigLoadDefaults(&core->config, &opts);
++	mCoreLoadConfig(core);
++
++	if (!mCoreLoadFile(core, romPath)) {
++		mCoreConfigDeinit(&core->config);
++		core->deinit(core);
++		return false;
++	}
++	if (savePath && *savePath) {
++		struct VFile* vf = VFileOpen(savePath, O_CREAT | O_RDWR);
++		if (vf) core->loadSave(core, vf);
++	}
++	if (g_link->isGB) {
++		((struct GB*) core->board)->video.sgbBorders = false;
++	}
++
++	unsigned w = 0, h = 0;
++	core->currentVideoSize(core, &w, &h);
++	if (index == g_link->local) {
++		g_link->width = w;
++		g_link->height = h;
++	}
++	g_link->videoBuf[index] = calloc(256 * 256, sizeof(mColor));
++	core->setVideoBuffer(core, g_link->videoBuf[index], 256);
++	core->setAudioBufferSize(core, 1024);
++
++	core->rtc.override = RTC_FAKE_EPOCH;
++	core->rtc.value = (int64_t) epochMs;
++
++	if (g_link->isGB) {
++		setupGBLink(index, core->board);
++	} else {
++		memset(&g_link->users[index], 0, sizeof(g_link->users[index]));
++		g_link->users[index].requestedId = index;
++		g_link->users[index].d.sleep = netSleep;
++		g_link->users[index].d.wake = netWake;
++		g_link->users[index].d.requestedId = netRequestedId;
++		GBASIOLockstepDriverCreate(&g_link->sioDrivers[index], &g_link->users[index].d);
++		GBASIOLockstepCoordinatorAttach(&g_link->coordinator, &g_link->sioDrivers[index]);
++		core->setPeripheral(core, mPERIPH_GBA_LINK_PORT, &g_link->sioDrivers[index].d);
++	}
++
++	core->reset(core);
++	g_link->cores[index] = core;
++	g_link->counter[index] = core->frameCounter(core);
++	return true;
++}
++
++bool onoke_gba_link_active(void) {
++	return g_link != NULL;
++}
++
++ONOKE_EXPORT void onoke_gba_link_stop(void) {
++	if (!g_link) return;
++	for (int i = 0; i < 2; ++i) {
++		if (g_link->cores[i]) {
++			if (!g_link->isGB) {
++				GBASIOLockstepCoordinatorDetach(&g_link->coordinator, &g_link->sioDrivers[i]);
++			}
++			mCoreConfigDeinit(&g_link->cores[i]->config);
++			g_link->cores[i]->deinit(g_link->cores[i]);
++			g_link->cores[i] = NULL;
++		}
++		free(g_link->videoBuf[i]);
++		g_link->videoBuf[i] = NULL;
++	}
++	GBASIOLockstepCoordinatorDeinit(&g_link->coordinator);
++	free(g_link);
++	g_link = NULL;
++}
++
++ONOKE_EXPORT int onoke_gba_link_start(const char* p1Rom, const char* p1Sav,
++                                      const char* p2Rom, const char* p2Sav,
++                                      int localPlayer, double epochMs) {
++	if (!p1Rom || !p2Rom || localPlayer < 1 || localPlayer > 2) return 0;
++	const enum mPlatform plat = romPlatform(p1Rom);
++	if (plat == mPLATFORM_NONE || romPlatform(p2Rom) != plat) return 0;
++
++	onoke_gba_link_stop();
++	g_link = calloc(1, sizeof(*g_link));
++	if (!g_link) return 0;
++
++	g_link->isGB = (plat == mPLATFORM_GB);
++	g_link->local = localPlayer - 1;
++	GBASIOLockstepCoordinatorInit(&g_link->coordinator);
++
++	if (!setupCore(0, p1Rom, p1Sav, epochMs) || !setupCore(1, p2Rom, p2Sav, epochMs)) {
++		onoke_gba_link_stop();
++		return 0;
++	}
++	return 1;
++}
++
++ONOKE_EXPORT int onoke_gba_link_push(int player, int keys) {
++	if (!g_link || player < 1 || player > 2) return 0;
++	const int idx = player - 1;
++	const uint32_t k = atomic_load_explicit(&g_link->known[idx], memory_order_relaxed);
++	const uint32_t d = atomic_load_explicit(&g_link->done[idx], memory_order_acquire);
++	if (k - d >= NET_RING) return 0;
++	g_link->keys[idx][k % NET_RING] = (uint16_t) (keys & 0x3FF);
++	atomic_store_explicit(&g_link->known[idx], k + 1, memory_order_release);
++	return 1;
++}
++
++ONOKE_EXPORT int onoke_gba_link_ready(void) {
++	if (!g_link) return 0;
++	for (int i = 0; i < 2; ++i) {
++		const uint32_t k = atomic_load_explicit(&g_link->known[i], memory_order_acquire);
++		const uint32_t d = atomic_load_explicit(&g_link->done[i], memory_order_relaxed);
++		if (k <= d) return 0;
++	}
++	return 1;
++}
++
++ONOKE_EXPORT unsigned onoke_gba_link_done(int player) {
++	if (!g_link || player < 1 || player > 2) return 0;
++	return atomic_load_explicit(&g_link->done[player - 1], memory_order_acquire);
++}
++
++ONOKE_EXPORT unsigned onoke_gba_link_hash(int player) {
++	if (!g_link || player < 1 || player > 2) return 0;
++	return atomic_load_explicit(&g_link->hash[player - 1], memory_order_acquire);
++}
++
++ONOKE_EXPORT unsigned onoke_gba_link_hash_frame(int player) {
++	if (!g_link || player < 1 || player > 2) return 0;
++	return atomic_load_explicit(&g_link->hashFrame[player - 1], memory_order_acquire);
++}
++
++void onoke_gba_link_run(retro_video_refresh_t videoCb, retro_audio_sample_batch_t audioCb) {
++	if (!g_link) return;
++	const int local = g_link->local;
++	const bool isGB = g_link->isGB;
++	const uint32_t target = atomic_load_explicit(&g_link->done[local], memory_order_relaxed) + 1;
++
++	while (atomic_load_explicit(&g_link->done[local], memory_order_relaxed) < target) {
++		const int idx = isGB ? gbLinkNext() : (g_link->asleep[1] ? 0 : 1);
++		struct mCore* c = g_link->cores[idx];
++		if (!g_link->frameOpen[idx]) {
++			const uint32_t k = atomic_load_explicit(&g_link->known[idx], memory_order_acquire);
++			const uint32_t d = atomic_load_explicit(&g_link->done[idx], memory_order_relaxed);
++			if (k <= d) break;
++			c->setKeys(c, g_link->keys[idx][d % NET_RING]);
++			g_link->frameOpen[idx] = true;
++		}
++		c->runLoop(c);
++
++		const uint32_t counter = c->frameCounter(c);
++		const bool drawn = counter != g_link->counter[idx];
++		bool ended = drawn;
++		if (isGB) {
++			gbLinkExchange();
++			OnokeGBLink* link = &g_link->gb[idx];
++			ended = (int32_t) (gbLinkTime(link) - link->frameEnd) >= 0;
++			if (ended) link->frameEnd += GB_LINK_FRAME;
++		}
++		if (drawn) {
++			g_link->counter[idx] = counter;
++		}
++		if (!ended) continue;
++
++		g_link->frameOpen[idx] = false;
++		const uint32_t done = atomic_fetch_add_explicit(&g_link->done[idx], 1, memory_order_acq_rel) + 1;
++		if (done % NET_HASH_FRAMES == 0) {
++			atomic_store_explicit(&g_link->hash[idx], netHash(c), memory_order_release);
++			atomic_store_explicit(&g_link->hashFrame[idx], done, memory_order_release);
++		}
++	}
++
++	// Emit local console video & audio (drain remote console audio so its buffer stays clean).
++	if (videoCb && g_link->videoBuf[local]) {
++		videoCb(g_link->videoBuf[local], g_link->width, g_link->height, BYTES_PER_PIXEL * 256);
++	}
++	for (int i = 0; i < 2; ++i) {
++		struct mAudioBuffer* buf = g_link->cores[i]->getAudioBuffer(g_link->cores[i]);
++		if (!buf) continue;
++		size_t avail = mAudioBufferAvailable(buf);
++		while (avail > 0) {
++			const size_t take = avail > AUDIO_BUF_FRAMES ? AUDIO_BUF_FRAMES : avail;
++			const size_t got = mAudioBufferRead(buf, g_link->audioBuf, take);
++			if (got == 0) break;
++			if (i == local && audioCb) audioCb(g_link->audioBuf, got);
++			avail = mAudioBufferAvailable(buf);
++		}
++	}
++}

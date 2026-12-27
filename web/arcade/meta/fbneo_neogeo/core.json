@@ -1,0 +1,1 @@
+{"name":"fbneo_neogeo","extensions":["zip","7z"],"makeoptions":{"arguments":["SUBSET=neogeo"],"buildpath":"./src/burner/libretro","makescript":"Makefile"},"options":{"defaultWebGL2":true},"save":false,"license":"src/license.txt","repo":"https://github.com/EmulatorJS/FBNeo"}

@@ -1,0 +1,153 @@
+diff --git a/crypto/CMakeLists.txt b/crypto/CMakeLists.txt
+index a6842f5..b86d57a 100644
+--- a/crypto/CMakeLists.txt
++++ b/crypto/CMakeLists.txt
+@@ -781,6 +781,23 @@ if(UNIX)
+ 	set(CRYPTO_SRC ${CRYPTO_SRC} bio/b_posix.c)
+ 	set(CRYPTO_SRC ${CRYPTO_SRC} bio/bss_log.c)
+ 	set(CRYPTO_SRC ${CRYPTO_SRC} ui/ui_openssl.c)
++elseif(CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
++	# baske: CMake's own UNIX is FALSE here (it only recognizes actual known Unix-family
++	# system names), even though newlib is POSIX-ish enough for two of these four files.
++	# Without crypto_lock.c and ui/ui_openssl.c, CRYPTO_lock/CRYPTO_add_lock and UI_OpenSSL
++	# are left undefined -- dozens of call sites across libcrypto reference them and
++	# nothing else in the archive provides them.
++	#
++	# bio/bss_log.c is left OUT on purpose: it is a BIO that writes to syslog, which this
++	# console does not have, and its own use of LOG_* well outgrows the handful of
++	# constants patches/citra/libressl.patch already added for syslog.h's own needs.
++	# Nothing in this codebase's actual call graph asks for a syslog-backed BIO.
++	#
++	# bio/b_posix.c is left out too: this project has never needed anything it exports
++	# (the earlier symbol check found nothing missing from it), so it is not added
++	# speculatively.
++	set(CRYPTO_SRC ${CRYPTO_SRC} crypto_lock.c)
++	set(CRYPTO_SRC ${CRYPTO_SRC} ui/ui_openssl.c)
+ endif()
+ 
+ if(WIN32)
+@@ -895,12 +912,23 @@ if(NOT HAVE_EXPLICIT_BZERO)
+ 	set(EXTRA_EXPORT ${EXTRA_EXPORT} explicit_bzero)
+ endif()
+ 
+-if(NOT HAVE_ARC4RANDOM_BUF)
++if(NOT HAVE_ARC4RANDOM_BUF AND NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
+ 	set(CRYPTO_SRC ${CRYPTO_SRC} compat/arc4random.c)
+ 	set(CRYPTO_SRC ${CRYPTO_SRC} compat/arc4random_uniform.c)
+ 	set(EXTRA_EXPORT ${EXTRA_EXPORT} arc4random)
+ 	set(EXTRA_EXPORT ${EXTRA_EXPORT} arc4random_buf)
+ 	set(EXTRA_EXPORT ${EXTRA_EXPORT} arc4random_uniform)
++elseif(CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
++	# compat/arc4random.c's own arc4random.h stops with "#error No arc4random hooks defined
++	# for this platform" -- it wants _ARC4_LOCK/_ARC4_UNLOCK and _getentropy_fail, which
++	# nothing on this console provides. Rather than invent hooks for newlib, the three
++	# functions are implemented directly against libnx's randomGet() (a real hardware RNG,
++	# not a userspace PRNG needing a seed/reseed story of its own). See
++	# switch-compat/src/arc4random_switch.c.
++	set(CRYPTO_SRC ${CRYPTO_SRC} ${CMAKE_SOURCE_DIR}/externals/switch-compat/src/arc4random_switch.c)
++	set(EXTRA_EXPORT ${EXTRA_EXPORT} arc4random)
++	set(EXTRA_EXPORT ${EXTRA_EXPORT} arc4random_buf)
++	set(EXTRA_EXPORT ${EXTRA_EXPORT} arc4random_uniform)
+ 
+ 	if(NOT HAVE_GETENTROPY)
+ 		if(WIN32)
+diff --git a/include/compat/endian.h b/include/compat/endian.h
+index d9f7eb2..b37e849 100644
+--- a/include/compat/endian.h
++++ b/include/compat/endian.h
+@@ -26,6 +26,11 @@
+ 
+ #elif defined(HAVE_MACHINE_ENDIAN_H)
+ #include_next <machine/endian.h>
++/* baske: in newlib <machine/endian.h> only brings BYTE_ORDER and company; the functions
++ * htobe32/htobe64/be32toh... live in <sys/endian.h>, which has to be included apart. */
++#ifdef __SWITCH__
++#include <sys/endian.h>
++#endif
+ 
+ #elif defined(__sun) || defined(_AIX) || defined(__hpux)
+ #include <sys/types.h>
+diff --git a/include/compat/limits.h b/include/compat/limits.h
+index 73cccfc..89b9523 100644
+--- a/include/compat/limits.h
++++ b/include/compat/limits.h
+@@ -23,3 +23,12 @@
+ #define PATH_MAX MAXPATHLEN
+ #endif
+ #endif
++
++/* baske: newlib does not define SSIZE_MAX (POSIX asks for it in <limits.h>, but there it
++ * sits behind feature macros the Switch build does not turn on). bss_bio.c uses it to cap
++ * read and write sizes. ssize_t is signed and as wide as size_t, so its maximum is
++ * SIZE_MAX/2. */
++#ifndef SSIZE_MAX
++#include <stdint.h>
++#define SSIZE_MAX ((ssize_t)(SIZE_MAX / 2))
++#endif
+diff --git a/include/compat/netinet/in.h b/include/compat/netinet/in.h
+index d1afb27..5e14cb4 100644
+--- a/include/compat/netinet/in.h
++++ b/include/compat/netinet/in.h
+@@ -5,6 +5,13 @@
+ 
+ #ifndef _WIN32
+ #include_next <netinet/in.h>
++/* baske: libnx's <netinet/in.h> USES ntohl() on its line 630 but does not declare it --
++ * in libnx that lives in <arpa/inet.h>. Any libressl .c that includes netinet/in.h
++ * (bss_dgram.c, bss_conn.c) fails with "implicit declaration of ntohl/htonl/htons", which
++ * GCC 14+ treats as an error. We include it here, the point they all go through. */
++#ifdef __SWITCH__
++#include <arpa/inet.h>
++#endif
+ #else
+ #include <win32netcompat.h>
+ #endif
+diff --git a/include/compat/sys/uio.h b/include/compat/sys/uio.h
+index b4aee9e..70fee8f 100644
+--- a/include/compat/sys/uio.h
++++ b/include/compat/sys/uio.h
+@@ -3,8 +3,14 @@
+  * sys/select.h compatibility shim
+  */
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__SWITCH__)
+ #include_next <sys/uio.h>
++#elif defined(__SWITCH__)
++/* baske: newlib has no <sys/uio.h> of its own (readv/writev are not implemented on
++ * Horizon), but it DOES already define struct iovec, in <sys/_iovec.h> -- pulling that in
++ * is enough for by_mem.c, which only needs the type, not the syscalls. Same technique the
++ * citra port used for the same gap (patches/citra/local-changes.patch). */
++#include <sys/_iovec.h>
+ #else
+ 
+ #include <sys/types.h>
+diff --git a/include/compat/syslog.h b/include/compat/syslog.h
+index f400ff6..53b580d 100644
+--- a/include/compat/syslog.h
++++ b/include/compat/syslog.h
+@@ -3,7 +3,13 @@
+  * syslog.h compatibility shim
+  */
+ 
+-#ifndef _WIN32
++/* baske: this shim assumes EVERY platform that is not Windows has a system <syslog.h> and
++ * only adds syslog_r on top of it. newlib/libnx does not have one, so the include_next
++ * failed with "syslog.h: No such file or directory". We treat the Switch like Windows: no
++ * include_next, and the LOG_* constants defined below. The implementation stays a no-op,
++ * which is the right answer -- vsyslog_r() only calls vsyslog() when HAVE_SYSLOG is
++ * defined, and on a console there is no syslog to write to. */
++#if !defined(_WIN32) && !defined(__SWITCH__)
+ #include_next <syslog.h>
+ #endif
+ 
+@@ -14,7 +20,8 @@
+ 
+ #include <stdarg.h>
+ 
+-#ifdef _WIN32
++/* baske: same as above -- on the Switch they do not come from the system either. */
++#if defined(_WIN32) || defined(__SWITCH__)
+ #define	LOG_INFO	6	/* informational */
+ #define LOG_USER    (1<<3)  /* random user-level messages */
+ #define	LOG_LOCAL2	(18<<3)	/* reserved for local use */

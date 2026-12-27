@@ -1,0 +1,61 @@
+diff --git a/makefile.libretro b/makefile.libretro
+index 81b55b9..3abfada 100644
+--- a/makefile.libretro
++++ b/makefile.libretro
+@@ -414,7 +414,7 @@ FBA_CXXOBJ := $(FBA_CXXSRCS:.cpp=.o)
+ FBA_CSRCS := $(filter-out $(BURN_BLACKLIST),$(foreach dir,$(FBA_SRC_DIRS),$(wildcard $(dir)/*.c)))
+ FBA_COBJ := $(FBA_CSRCS:.c=.o)
+ 
+-OBJS := $(FBA_COBJ) $(FBA_CXXOBJ)
++OBJS := $(FBA_COBJ) $(FBA_CXXOBJ) $(LIBRETRO_DIR)/onoke_net.o
+ 
+ FBA_DEFINES += -DFBACORES_CPS \
+ 	-DUSE_SPEEDHACKS -D__LIBRETRO__ \
+@@ -451,8 +451,8 @@ ifeq ($(DEBUG), 1)
+ CFLAGS += -O0 -g
+ CXXFLAGS += -O0 -g
+ else ifeq ($(platform), emscripten)
+-CFLAGS += -O3 -DNDEBUG
+-CXXFLAGS += -O3 -DNDEBUG
++CFLAGS += -O3 -DNDEBUG -include $(LIBRETRO_DIR)/onoke_net.h
++CXXFLAGS += -O3 -DNDEBUG -include $(LIBRETRO_DIR)/onoke_net.h
+ else
+ CFLAGS += -O2 -DNDEBUG
+ CXXFLAGS += -O2 -DNDEBUG
+diff --git a/src/burner/libretro/libretro.cpp b/src/burner/libretro/libretro.cpp
+index de4710d..0dd9651 100644
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -58,10 +58,10 @@ static bool libretro_supports_option_categories = false;
+ // libretro globals
+ 
+ static retro_environment_t environ_cb;
+-static retro_video_refresh_t video_cb;
+-static retro_input_poll_t poll_cb;
+-static retro_input_state_t input_cb;
+-static retro_audio_sample_batch_t audio_batch_cb;
++retro_video_refresh_t video_cb;
++retro_input_poll_t poll_cb;
++retro_input_state_t input_cb;
++retro_audio_sample_batch_t audio_batch_cb;
+ static retro_log_printf_t log_cb;
+ void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
+ void retro_set_audio_sample(retro_audio_sample_t) {}
+@@ -957,6 +957,9 @@ static void extract_directory(char *buf, const char *path, size_t size)
+       buf[0] = '\0';
+ }
+ 
++extern "C" void onoke_net_opening(const char *path);
++extern "C" int cpu_getcurrentframe(void) { return nCurrentFrame; }
++
+ bool retro_load_game(const struct retro_game_info *info)
+ {
+    bool retval = false;
+@@ -964,6 +967,7 @@ bool retro_load_game(const struct retro_game_info *info)
+ 
+    if (!info)
+       return false;
++   onoke_net_opening(info->path);
+ 
+    extract_basename(basename, info->path, sizeof(basename));
+    extract_directory(g_rom_dir, info->path, sizeof(g_rom_dir));

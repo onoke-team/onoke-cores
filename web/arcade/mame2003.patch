@@ -1,0 +1,97 @@
+diff --git a/Makefile b/Makefile
+index e9f7c45..d12647e 100644
+--- a/Makefile
++++ b/Makefile
+@@ -533,7 +533,7 @@ else ifeq ($(platform), emscripten)
+ 	TARGET := $(TARGET_NAME)_libretro_$(platform).bc
+ 	HAVE_RZLIB := 1
+ 	STATIC_LINKING := 1
+-	PLATCFLAGS += -D__EMSCRIPTEN__
++	PLATCFLAGS += -D__EMSCRIPTEN__ -include $(CORE_DIR)/mame2003/onoke_net.h
+ 
+ # Windows MSVC 2003 Xbox 1
+ else ifeq ($(platform), xbox1_msvc2003)
+diff --git a/Makefile.common b/Makefile.common
+index 8ff1064..2706cb9 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -27,6 +27,7 @@ COREDEFINES += -D__LIBRETRO__ -DPI=3.1415927 -DM_PI=3.1415927
+ 
+ SOURCES_C := \
+ 	$(CORE_DIR)/mame2003/mame2003.c \
++	$(CORE_DIR)/mame2003/onoke_net.c \
+ 	$(CORE_DIR)/mame2003/core_options.c \
+ 	$(CORE_DIR)/mame2003/video.c
+ 
+diff --git a/src/fileio.c b/src/fileio.c
+index 31266ab..edced5b 100644
+--- a/src/fileio.c
++++ b/src/fileio.c
+@@ -69,8 +69,12 @@ static int checksum_file(int pathtype, int pathindex, const char *file, uint8_t
+ 	mame_fopen
+ ***************************************************************************/
+ 
++extern int onoke_net_no_files(void);
++
+ mame_file *mame_fopen(const char *gamename, const char *filename, int filetype, int openforwrite)
+ {
++	if ((filetype == FILETYPE_NVRAM || filetype == FILETYPE_HIGHSCORE || filetype == FILETYPE_CONFIG || filetype == FILETYPE_MEMCARD || filetype == FILETYPE_IMAGE_DIFF) && onoke_net_no_files())
++		return NULL;
+ 	/* first verify that we aren't trying to open read-only types as writeables */
+ 	switch (filetype)
+ 	{
+@@ -1183,6 +1187,19 @@ mame_file *spawn_bootstrap_nvram(unsigned char const *bootstrap_nvram, unsigned
+ {
+   mame_file *nvram_file = NULL;
+ 
++	if (onoke_net_no_files())
++	{
++		mame_file *made = calloc(1, sizeof(*made));
++		if (!made || !(made->data = malloc(nvram_length))) { free(made); return NULL; }
++		memcpy(made->data, bootstrap_nvram, nvram_length);
++		made->length = nvram_length;
++		made->type = RAM_FILE;
++#ifdef DEBUG_COOKIE
++		made->debug_cookie = DEBUG_COOKIE;
++#endif
++		return made;
++	}
++
+   log_cb(RETRO_LOG_INFO, LOGPRE "Generating bootstrap nvram for %s\n", options.romset_filename_noext);
+ 
+   nvram_file = mame_fopen(options.romset_filename_noext, 0, FILETYPE_NVRAM, 1);
+diff --git a/src/mame2003/mame2003.c b/src/mame2003/mame2003.c
+index c1d73ca..1f09839 100644
+--- a/src/mame2003/mame2003.c
++++ b/src/mame2003/mame2003.c
+@@ -59,9 +59,9 @@ static struct retro_message        frontend_message;
+ struct                             retro_perf_callback perf_cb;
+ retro_environment_t                environ_cb                    = NULL;
+ retro_video_refresh_t              video_cb                      = NULL;
+-static retro_input_poll_t          poll_cb                       = NULL;
+-static retro_input_state_t         input_cb                      = NULL;
+-static retro_audio_sample_batch_t  audio_batch_cb                = NULL;
++retro_input_poll_t          poll_cb                       = NULL;
++retro_input_state_t         input_cb                      = NULL;
++retro_audio_sample_batch_t  audio_batch_cb                = NULL;
+ retro_set_led_state_t              led_state_cb                  = NULL;
+ struct retro_audio_buffer_status_callback buf_status_cb;
+ 
+@@ -299,6 +299,9 @@ static char *mame2003_strdup(const char *src)
+   return dst;
+ }
+ 
++extern void onoke_net_opening(const char *path);
++extern void onoke_net_plugged(unsigned port, unsigned device);
++
+ bool retro_load_game(const struct retro_game_info *game)
+ {
+   int              driverIndex    = 0;
+@@ -309,6 +312,7 @@ bool retro_load_game(const struct retro_game_info *game)
+     log_cb(RETRO_LOG_ERROR, LOGPRE "Content path is not set. Exiting!\n");
+     return false;
+   }
++  onoke_net_opening(game->path);
+ 
+   log_cb(RETRO_LOG_INFO, LOGPRE "Full content path %s\n", game->path);
+   if(!path_is_valid(game->path))

@@ -1,0 +1,175 @@
+diff --git a/input.cpp b/input.cpp
+index dfbb5463..af826f5e 100644
+--- a/input.cpp
++++ b/input.cpp
+@@ -1,5 +1,20 @@
+ #include "libretro.h"
+ #include "mednafen/mednafen-types.h"
++
++static uint8_t g_ps1_net_analog[8] = {0};
++
++extern "C" {
++void ps1_net_set_analog(int port, int pressed)
++{
++   if (port >= 0 && port < 8)
++      g_ps1_net_analog[port] = pressed ? 1 : 0;
++}
++void ps1_net_reset_analog(void)
++{
++   for (int i = 0; i < 8; ++i)
++      g_ps1_net_analog[i] = 0;
++}
++}
+ #include <math.h>
+ #include <algorithm>
+ #include "mednafen/git.h"
+@@ -1077,6 +1092,8 @@ void input_update(bool libretro_supports_bitmasks, retro_input_state_t input_sta
+ 
+       } // switch ( input_type[ iplayer ] )
+ 
++      if ( input_type[ iplayer ] == RETRO_DEVICE_PS_DUALSHOCK && iplayer < 8 )
++         p_input->u8[ 2 ] = g_ps1_net_analog[ iplayer ];
+ 
+       //
+       // -- Rumble
+diff --git a/libretro.osx.def b/libretro.osx.def
+index 53a556a6..9cfd1ef2 100644
+--- a/libretro.osx.def
++++ b/libretro.osx.def
+@@ -25,3 +25,5 @@ _retro_unload_game
+ _retro_get_region
+ _retro_get_memory_data
+ _retro_get_memory_size
++_ps1_net_set_analog
++_ps1_net_reset_analog
+diff --git a/link.T b/link.T
+index b0c262db..cfe06ef2 100644
+--- a/link.T
++++ b/link.T
+@@ -1,5 +1,5 @@
+ {
+-   global: retro_*;
++   global: retro_*; ps1_net_*;
+    local: *;
+ };
+ 
+diff --git a/mednafen/psx/input/dualshock.cpp b/mednafen/psx/input/dualshock.cpp
+index 398753d8..9a4fe8a1 100644
+--- a/mednafen/psx/input/dualshock.cpp
++++ b/mednafen/psx/input/dualshock.cpp
+@@ -188,6 +188,10 @@ void InputDevice_DualShock::CheckManualAnaModeChange(void)
+          }
+          else
+             combo_anatoggle_counter = -1;
++
++         // Online rooms send the DualShock Analog button in bit 48 (matches web beetle.patch).
++         if(cur_ana_button_state && (cur_ana_button_state != prev_ana_button_state))
++            need_mode_toggle = true;
+       }  
+       else
+       {
+diff --git a/rsx/rsx_lib_gl.cpp b/rsx/rsx_lib_gl.cpp
+index 2ce617ad..d5418199 100644
+--- a/rsx/rsx_lib_gl.cpp
++++ b/rsx/rsx_lib_gl.cpp
+@@ -262,6 +262,8 @@ struct DrawBuffer
+    /* Absolute offset of the 1st mapped element in the current
+     * buffer relative to the beginning of the GL storage. */
+    size_t map_start;
++   /* Element array buffer (IBO) for Core Profile glDrawElements. */
++   GLuint index_id;
+ };
+ 
+ struct GlRenderer {
+@@ -735,12 +737,15 @@ static void DrawBuffer_free(DrawBuffer<T> *drawbuffer)
+ 
+    Program_free(drawbuffer->program);
+    glDeleteBuffers(1, &drawbuffer->id);
++   if (drawbuffer->index_id)
++      glDeleteBuffers(1, &drawbuffer->index_id);
+    glDeleteVertexArrays(1, &drawbuffer->vao);
+ 
+    delete drawbuffer->program;
+ 
+    drawbuffer->map       = NULL;
+    drawbuffer->id        = 0;
++   drawbuffer->index_id  = 0;
+    drawbuffer->vao       = 0;
+    drawbuffer->program   = NULL;
+    drawbuffer->capacity  = 0;
+@@ -861,6 +866,8 @@ static void DrawBuffer_new(DrawBuffer<T> *drawbuffer,
+    drawbuffer->program  = program;
+    drawbuffer->capacity = capacity;
+    drawbuffer->id       = id;
++   drawbuffer->index_id = 0;
++   glGenBuffers(1, &drawbuffer->index_id);
+ 
+    /* Create and map the buffer */
+    glBindBuffer(GL_ARRAY_BUFFER, id);
+@@ -929,11 +936,35 @@ static void Texture_init(
+ 
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D, id);
++#ifdef __APPLE__
++   /* macOS caps OpenGL at 4.1 Core (no OpenGL 4.2 glTexStorage2D). */
++   {
++      GLenum fmt  = GL_RGBA;
++      GLenum type = GL_UNSIGNED_BYTE;
++      if (internal_format == GL_DEPTH24_STENCIL8)
++      {
++         fmt  = GL_DEPTH_STENCIL;
++         type = GL_UNSIGNED_INT_24_8;
++      }
++      else if (internal_format == GL_RGB5_A1)
++      {
++         fmt  = GL_RGBA;
++         type = GL_UNSIGNED_SHORT_1_5_5_5_REV;
++      }
++      glTexImage2D(GL_TEXTURE_2D, 0, internal_format,
++                   (GLsizei) width, (GLsizei) height, 0, fmt, type, NULL);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++   }
++#else
+    glTexStorage2D(GL_TEXTURE_2D,
+                   1,
+                   internal_format,
+                   (GLsizei) width,
+                   (GLsizei) height);
++#endif
+ 
+    tex->id     = id;
+    tex->width  = width;
+@@ -1028,6 +1059,11 @@ static void GlRenderer_draw(GlRenderer *renderer)
+    /* The VAO needs to be bound here or the glDrawElements calls
+     * will error out on some systems */
+    glBindVertexArray(renderer->command_buffer->vao);
++   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, renderer->command_buffer->index_id);
++   if (renderer->vertex_index_pos)
++      glBufferData(GL_ELEMENT_ARRAY_BUFFER,
++                   renderer->vertex_index_pos * sizeof(GLushort),
++                   renderer->vertex_indices, GL_STREAM_DRAW);
+ 
+    renderer->command_buffer->map = NULL;
+ 
+@@ -1104,7 +1140,8 @@ static void GlRenderer_draw(GlRenderer *renderer)
+           * must be handled by the caller. This is because this command
+           * can be called several times on the same buffer (i.e. multiple
+           * draw calls between the prepare/finalize) */
+-         glDrawElements(it->draw_mode, it->count, GL_UNSIGNED_SHORT, &renderer->vertex_indices[it->first]);
++         glDrawElements(it->draw_mode, it->count, GL_UNSIGNED_SHORT,
++                        (const GLvoid*)(uintptr_t)(it->first * sizeof(GLushort)));
+       }
+    }
+ 
+@@ -3417,7 +3454,7 @@ void rsx_gl_copy_rect(
+    GLsizei new_w = (GLsizei) dimensions[0] * (GLsizei) upscale;
+    GLsizei new_h = (GLsizei) dimensions[1] * (GLsizei) upscale;
+ 
+-#ifdef NEW_COPY_RECT
++#if defined(NEW_COPY_RECT) || defined(__APPLE__)
+    /* TODO/FIXME - buggy code!
+     *
+     * Dead or Alive/Tekken 3 (high-res interlaced game) has screen

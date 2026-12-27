@@ -1,0 +1,29 @@
+diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+index 8a65f9da8..a0372a532 100644
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -56,7 +56,23 @@
+ 
+ class CitraLibRetro {
+ public:
+-    CitraLibRetro() : log_filter(Common::Log::Level::Debug) {}
++    // baske: upstream had this at Level::Debug -- the noisiest setting there is, logging
++    // every single line down to Trace-adjacent detail. Service.SRV and Service.APT are
++    // polled continuously as part of ordinary 3DS OS behavior (checking service handles,
++    // applet utility calls), dozens of times per SECOND, and each one gets logged as a
++    // "(STUBBED)" reminder for whoever implements that service -- not because anything is
++    // actually wrong. At Debug they flooded a PC console window unreadable; on a real
++    // console, where every LOG_* call this project's own crash-log discipline relies on
++    // still has to format the message and write it (to core.log, or over nxlink), that
++    // volume costs real time on every single frame, not just screen space.
++    //
++    // Info is the library's own sane default (Common::Log::Filter's constructor); only
++    // these two known-chatty classes are pushed to Error specifically, rather than
++    // lowering the global level further and risking losing something useful elsewhere.
++    CitraLibRetro() : log_filter(Common::Log::Level::Info) {
++        log_filter.SetClassLevel(Common::Log::Class::Service_SRV, Common::Log::Level::Error);
++        log_filter.SetClassLevel(Common::Log::Class::Service_APT, Common::Log::Level::Error);
++    }
+ 
+     Common::Log::Filter log_filter;
+     std::unique_ptr<EmuWindow_LibRetro> emu_window;

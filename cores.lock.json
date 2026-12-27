@@ -27,6 +27,26 @@
         "patches": [],
         "recipe": "make -f Makefile.libretro platform=win -j8",
         "output": "vba_next_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/vba-next.git",
+        "commit": "2b96fd3a77025f3083daf61126b1852d5e0eace7",
+        "date": "2026-07-21",
+        "dir": "extern/mac/vba-next",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -f Makefile.libretro platform=osx -j8",
+        "output": "vba_next_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/vba-next.git",
+        "commit": "2b96fd3a77025f3083daf61126b1852d5e0eace7",
+        "date": "2026-07-21",
+        "dir": "extern/linux/vba-next",
+        "patches": [],
+        "recipe": "make -f Makefile.libretro platform=unix -j$(nproc)",
+        "output": "vba_next_libretro.so"
       }
     },
     {
@@ -60,6 +80,29 @@
         ],
         "recipe": "make platform=win -j8",
         "output": "mupen64plus_next_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "note": "Three things. The bundled zlib and libpng take TARGET_OS_MAC for the classic Mac OS of the nineties: one includes <fp.h>, gone for twenty years, the other redefines fdopen. And the shared GL context fixes the other two platforms carry, plus one more in the same function: without persistent buffers (OpenGL 4.1 is the last one Apple made) GLideN64 maps its vertex buffer on every draw, and a binding lost between frames is a NULL it writes to. Last, GLideN64 enables a vertex attribute for rectangles and leaves it without a buffer, which Apple's OpenGL answers by not drawing: black screen.",
+        "repo": "https://github.com/libretro/mupen64plus-libretro-nx.git",
+        "commit": "f275caf4b2bfa1e6d1c51636746ea793f3d80320",
+        "date": "2026-08-06",
+        "dir": "extern/mac/mupen64plus-libretro-nx",
+        "patches": [
+          "patches/mupen64plus-next/macos.patch"
+        ],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make platform=osx -j8",
+        "output": "mupen64plus_next_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/mupen64plus-libretro-nx.git",
+        "commit": "f275caf4b2bfa1e6d1c51636746ea793f3d80320",
+        "date": "2026-08-06",
+        "dir": "extern/linux/mupen64plus-libretro-nx",
+        "patches": [],
+        "recipe": "make platform=unix -j$(nproc)",
+        "output": "mupen64plus_next_libretro.so"
       }
     },
     {
@@ -87,6 +130,26 @@
         "patches": [],
         "recipe": "make -f Makefile.libretro platform=win -j8",
         "output": "pcsx_rearmed_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/pcsx_rearmed.git",
+        "commit": "ba61a4fdee1f789e8012f205f1b63826667644fa",
+        "date": "2026-08-27",
+        "dir": "extern/mac/pcsx_rearmed",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -f Makefile.libretro platform=osx -j8",
+        "output": "pcsx_rearmed_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/pcsx_rearmed.git",
+        "commit": "ba61a4fdee1f789e8012f205f1b63826667644fa",
+        "date": "2026-08-27",
+        "dir": "extern/linux/pcsx_rearmed",
+        "patches": [],
+        "recipe": "make -f Makefile.libretro platform=unix -j$(nproc)",
+        "output": "pcsx_rearmed_libretro.so"
       }
     },
     {
@@ -116,6 +179,79 @@
         "patches": [],
         "recipe": "make platform=win -j8",
         "output": "melonds_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/melonDS.git",
+        "commit": "66b5d2634cd0a79030562811e6e05f5532f800ba",
+        "date": "2026-07-19",
+        "dir": "extern/mac/melonds",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make platform=osx -j8",
+        "output": "melonds_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/melonDS.git",
+        "commit": "66b5d2634cd0a79030562811e6e05f5532f800ba",
+        "date": "2026-07-19",
+        "dir": "extern/linux/melonds",
+        "patches": [],
+        "recipe": "make platform=unix -j$(nproc)",
+        "output": "melonds_libretro.so"
+      }
+    },
+    {
+      "id": "melonds_online",
+      "name": "melonDS (inalámbrico)",
+      "systems": [
+        "Nintendo DS"
+      ],
+      "note": "Exact web wireless DS core (baske-games-web, cores/melonds @ 18a057d + melonds.patch + native dylib shim). Builds both melonds_online_libretro.dylib (visible console) and ds_alone.dylib (headless peer console loaded via RTLD_LOCAL).",
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/melonDS.git",
+        "commit": "18a057d372783b42d7e297b8731f3c3d673cdcab",
+        "date": "2026-12-26",
+        "dir": "extern/mac/online/melonds",
+        "patches": [
+          "patches/melonds-online/local-changes.patch"
+        ],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make platform=osx TARGET_NAME=melonds_online HAVE_OPENGL=0 -j8 && MACOSX_DEPLOYMENT_TARGET=11.0 make platform=osx clean && MACOSX_DEPLOYMENT_TARGET=11.0 make platform=osx ONOKE_ALONE=1 -j8",
+        "output": "melonds_online_libretro.dylib",
+        "companions": [
+          "ds_alone.dylib"
+        ]
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/melonDS.git",
+        "commit": "18a057d372783b42d7e297b8731f3c3d673cdcab",
+        "date": "2026-12-26",
+        "dir": "extern/linux/online/melonds",
+        "patches": [
+          "patches/melonds-online/local-changes.patch"
+        ],
+        "recipe": "make platform=unix TARGET_NAME=melonds_online HAVE_OPENGL=0 -j$(nproc) && make platform=unix clean && make platform=unix ONOKE_ALONE=1 -j$(nproc)",
+        "output": "melonds_online_libretro.so",
+        "companions": [
+          "ds_alone.so"
+        ]
+      },
+      "windows": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/melonDS.git",
+        "commit": "18a057d372783b42d7e297b8731f3c3d673cdcab",
+        "date": "2026-12-26",
+        "dir": "extern/win/online/melonds",
+        "patches": [
+          "patches/melonds-online/local-changes.patch"
+        ],
+        "recipe": "make platform=win TARGET_NAME=melonds_online HAVE_OPENGL=0 -j8 && make platform=win clean && make platform=win ONOKE_ALONE=1 -j8",
+        "output": "melonds_online_libretro.dll",
+        "companions": [
+          "ds_alone.dll"
+        ]
       }
     },
     {
@@ -150,6 +286,29 @@
         ],
         "recipe": "make platform=win -j8",
         "output": "flycast_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "note": "Upstream flyinghead/flycast instead of the legacy libretro/flycast fork: upstream has native Apple Silicon ARM64 JIT (MAP_JIT + pthread_jit_write_protect_np), Darwin signal handlers, and OpenGL 3.2/4.1 Core Profile out of the box.",
+        "repo": "https://github.com/flyinghead/flycast.git",
+        "commit": "b515623c6a88a10b76417891119cbe5c02faee23",
+        "date": "2026-12-24",
+        "dir": "extern/mac/flycast",
+        "patches": [],
+        "submodules_recursive": true,
+        "recipe": "cmake -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DLIBRETRO=ON -DUSE_VULKAN=OFF -DUSE_OPENMP=OFF -DUSE_HOST_LIBZIP=OFF -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew && ninja -C build-mac -j8 flycast_libretro",
+        "output": "build-mac/flycast_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/flyinghead/flycast.git",
+        "commit": "b515623c6a88a10b76417891119cbe5c02faee23",
+        "date": "2026-12-24",
+        "dir": "extern/linux/flycast",
+        "patches": [],
+        "submodules_recursive": true,
+        "recipe": "cmake -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBRETRO=ON -DUSE_VULKAN=OFF -DUSE_OPENMP=OFF -DUSE_HOST_LIBZIP=OFF && ninja -C build-linux flycast_libretro",
+        "output": "build-linux/flycast_libretro.so"
       }
     },
     {
@@ -200,8 +359,48 @@
         "output": "ppsspp_libretro.so"
       },
       "windows": {
-        "origin": "buildbot",
-        "output": "ppsspp_libretro.dll"
+        "origin": "source",
+        "note": "Same pinned commit as macOS/Linux/Switch, built via CMake + Ninja in MSYS2 MINGW64 with static C/C++/winpthread runtimes so the DLL has zero non-system imports.",
+        "repo": "https://github.com/hrydgard/ppsspp",
+        "commit": "2820fa946755f9d429dd4902aa806a2539b00fa2",
+        "date": "2026-09-02",
+        "dir": "extern/win/ppsspp",
+        "patches": [],
+        "submodules_recursive": true,
+        "submodules_skip": [
+          "ffmpeg"
+        ],
+        "recipe": "cmake -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBRETRO=ON -DUSE_FFMPEG=OFF -DUSE_DISCORD=OFF -DUSE_MINIUPNPC=OFF -DUSE_SYSTEM_LIBZIP=OFF -DUSE_SYSTEM_ZSTD=OFF -DUSE_SYSTEM_SNAPPY=OFF -DUSE_SYSTEM_LIBPNG=OFF -DUSE_SYSTEM_MINIUPNPC=OFF -DCMAKE_RUNTIME_OUTPUT_DIRECTORY=\"$PWD/build-win\" -DCMAKE_SHARED_LINKER_FLAGS=\"-static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic\" && ninja -C build-win ppsspp_libretro",
+        "output": "build-win/ppsspp_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "note": "Same pinned commit as Switch, built via CMake with -DLIBRETRO=ON and bundled deps (-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew) so the .dylib has zero Homebrew links. ffmpeg submodule skipped (USE_FFMPEG=OFF).",
+        "repo": "https://github.com/hrydgard/ppsspp",
+        "commit": "2820fa946755f9d429dd4902aa806a2539b00fa2",
+        "date": "2026-09-02",
+        "dir": "extern/mac/ppsspp",
+        "patches": [],
+        "submodules_recursive": true,
+        "submodules_skip": [
+          "ffmpeg"
+        ],
+        "recipe": "cmake -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DLIBRETRO=ON -DUSE_FFMPEG=OFF -DUSE_DISCORD=OFF -DUSE_MINIUPNPC=OFF -DUSE_SYSTEM_LIBZIP=OFF -DUSE_SYSTEM_ZSTD=OFF -DUSE_SYSTEM_SNAPPY=OFF -DUSE_SYSTEM_LIBPNG=OFF -DUSE_SYSTEM_MINIUPNPC=OFF -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew && ninja -C build-mac -j8 ppsspp_libretro",
+        "output": "build-mac/lib/ppsspp_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/hrydgard/ppsspp",
+        "commit": "2820fa946755f9d429dd4902aa806a2539b00fa2",
+        "date": "2026-09-02",
+        "dir": "extern/linux/ppsspp",
+        "patches": [],
+        "submodules_recursive": true,
+        "submodules_skip": [
+          "ffmpeg"
+        ],
+        "recipe": "cmake -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBRETRO=ON -DUSE_FFMPEG=OFF && ninja -C build-linux ppsspp_libretro",
+        "output": "build-linux/lib/ppsspp_libretro.so"
       }
     },
     {
@@ -239,18 +438,6 @@
       }
     },
     {
-      "id": "swanstation",
-      "name": "SwanStation",
-      "systems": [
-        "PlayStation"
-      ],
-      "note": "Cloned in extern/ but never built for Switch. On PC the buildbot binary is used.",
-      "windows": {
-        "origin": "buildbot",
-        "output": "swanstation_libretro.dll"
-      }
-    },
-    {
       "id": "mgba",
       "name": "mGBA",
       "systems": [
@@ -275,19 +462,28 @@
         "date": "2026-08-05",
         "dir": "extern/mgba",
         "patches": [],
-        "recipe": "cmake -B build-win -G \"Unix Makefiles\" -DBUILD_LIBRETRO=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DUSE_MINIZIP=ON -DUSE_PNG=OFF -DUSE_LIBZIP=OFF -DUSE_FFMPEG=OFF -DUSE_DISCORD_RPC=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_EPOXY=OFF && make -C build-win -j8 mgba_libretro   # deja el .dll en build-win/",
+        "recipe": "cmake -B build-win -G \"Unix Makefiles\" -DBUILD_LIBRETRO=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DUSE_MINIZIP=ON -DUSE_PNG=OFF -DUSE_LIBZIP=OFF -DUSE_FFMPEG=OFF -DUSE_DISCORD_RPC=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_EPOXY=OFF -DZLIB_USE_STATIC_LIBS=ON && make -C build-win -j8 mgba_libretro   # deja el .dll en build-win/",
         "output": "build-win/mgba_libretro.dll"
-      }
-    },
-    {
-      "id": "desmume",
-      "name": "DeSmuME",
-      "systems": [
-        "Nintendo DS"
-      ],
-      "windows": {
-        "origin": "buildbot",
-        "output": "desmume_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/mgba.git",
+        "commit": "e31759b24e7a4e3899285ff720d7b573ac328ae7",
+        "date": "2026-08-05",
+        "dir": "extern/mac/mgba",
+        "patches": [],
+        "recipe": "cmake -B build-mac -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DBUILD_LIBRETRO=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DUSE_MINIZIP=ON -DUSE_PNG=OFF -DUSE_LIBZIP=OFF -DUSE_FFMPEG=OFF -DUSE_DISCORD_RPC=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_EPOXY=OFF && cmake --build build-mac -j8 --target mgba_libretro",
+        "output": "build-mac/mgba_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/mgba.git",
+        "commit": "e31759b24e7a4e3899285ff720d7b573ac328ae7",
+        "date": "2026-08-05",
+        "dir": "extern/linux/mgba",
+        "patches": [],
+        "recipe": "cmake -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBRETRO=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DUSE_MINIZIP=ON -DUSE_PNG=OFF -DUSE_LIBZIP=OFF -DUSE_FFMPEG=OFF -DUSE_DISCORD_RPC=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_EPOXY=OFF && ninja -C build-linux mgba_libretro",
+        "output": "build-linux/mgba_libretro.so"
       }
     },
     {
@@ -297,19 +493,86 @@
         "PlayStation"
       ],
       "windows": {
-        "origin": "buildbot",
+        "origin": "source",
+        "note": "Same build as mednafen_psx_hw_online (web commit 779b894) so solo PS1 and online rooms share the exact same core and saves.",
+        "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git",
+        "commit": "779b8942761ae6a1d5857e480325ddaf80ed06d7",
+        "date": "2025-11-11",
+        "dir": "extern/win/online/beetle-psx-libretro",
+        "patches": [
+          "patches/mednafen-psx-online/local-changes.patch"
+        ],
+        "recipe": "make platform=win HAVE_OPENGL=1 HAVE_VULKAN=0 HAVE_LIGHTREC=0 TARGET_NAME=mednafen_psx_hw_online -j8 && cp -p mednafen_psx_hw_online_libretro.dll mednafen_psx_hw_libretro.dll",
         "output": "mednafen_psx_hw_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "note": "Same build as mednafen_psx_hw_online (web commit 779b894) so solo PS1 runs at 4x HD OpenGL and transfers saves/savestates cleanly into online rooms.",
+        "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git",
+        "commit": "779b8942761ae6a1d5857e480325ddaf80ed06d7",
+        "date": "2025-11-11",
+        "dir": "extern/mac/online/beetle-psx-libretro",
+        "patches": [
+          "patches/mednafen-psx-online/local-changes.patch"
+        ],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make platform=osx HAVE_OPENGL=1 HAVE_VULKAN=0 HAVE_LIGHTREC=0 TARGET_NAME=mednafen_psx_hw_online -j8 && cp -p mednafen_psx_hw_online_libretro.dylib mednafen_psx_hw_libretro.dylib",
+        "output": "mednafen_psx_hw_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git",
+        "commit": "779b8942761ae6a1d5857e480325ddaf80ed06d7",
+        "date": "2025-11-11",
+        "dir": "extern/linux/online/beetle-psx-libretro",
+        "patches": [
+          "patches/mednafen-psx-online/local-changes.patch"
+        ],
+        "recipe": "make platform=unix HAVE_OPENGL=1 HAVE_VULKAN=0 HAVE_LIGHTREC=0 -j$(nproc)",
+        "output": "mednafen_psx_hw_libretro.so"
       }
     },
     {
-      "id": "mednafen_psx",
-      "name": "Beetle PSX",
+      "id": "mednafen_psx_hw_online",
+      "name": "Beetle PSX HW (salas en línea)",
       "systems": [
         "PlayStation"
       ],
+      "note": "The one for PS1 online rooms, pinned to the exact commit the web runs (baske-games-web, cores/ps1) with HAVE_LIGHTREC=0 so the cycle-exact interpreter matches the web's WASM JIT bit-for-bit, plus the DualShock Analog toggle hook.",
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git",
+        "commit": "779b8942761ae6a1d5857e480325ddaf80ed06d7",
+        "date": "2025-11-11",
+        "dir": "extern/mac/online/beetle-psx-libretro",
+        "patches": [
+          "patches/mednafen-psx-online/local-changes.patch"
+        ],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make platform=osx HAVE_OPENGL=1 HAVE_VULKAN=0 HAVE_LIGHTREC=0 TARGET_NAME=mednafen_psx_hw_online -j8",
+        "output": "mednafen_psx_hw_online_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git",
+        "commit": "779b8942761ae6a1d5857e480325ddaf80ed06d7",
+        "date": "2025-11-11",
+        "dir": "extern/linux/online/beetle-psx-libretro",
+        "patches": [
+          "patches/mednafen-psx-online/local-changes.patch"
+        ],
+        "recipe": "make platform=unix HAVE_OPENGL=1 HAVE_VULKAN=0 HAVE_LIGHTREC=0 TARGET_NAME=mednafen_psx_hw_online -j$(nproc)",
+        "output": "mednafen_psx_hw_online_libretro.so"
+      },
       "windows": {
-        "origin": "buildbot",
-        "output": "mednafen_psx_libretro.dll"
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git",
+        "commit": "779b8942761ae6a1d5857e480325ddaf80ed06d7",
+        "date": "2025-11-11",
+        "dir": "extern/win/online/beetle-psx-libretro",
+        "patches": [
+          "patches/mednafen-psx-online/local-changes.patch"
+        ],
+        "recipe": "make platform=win HAVE_OPENGL=1 HAVE_VULKAN=0 HAVE_LIGHTREC=0 TARGET_NAME=mednafen_psx_hw_online -j8",
+        "output": "mednafen_psx_hw_online_libretro.dll"
       }
     },
     {
@@ -326,11 +589,42 @@
         "date": "2026-09-09",
         "dir": "extern/win/azahar",
         "patches": [
-          "patches/azahar/windows-mingw.patch"
+          "patches/azahar/windows-mingw.patch",
+          "patches/azahar/windows-quiet-logging.patch"
         ],
+        "submodules_recursive": true,
         "submodules_note": "git submodule update --init --recursive --depth 1 (dynarmic, sirit, libressl y el resto)",
-        "recipe": "cmake -B build-win -G \"Unix Makefiles\" -DCMAKE_BUILD_TYPE=Release -DENABLE_LIBRETRO=ON -DENABLE_QT=OFF -DENABLE_SDL2=OFF -DENABLE_WEB_SERVICE=OFF -DENABLE_TESTS=OFF -DENABLE_CUBEB=OFF && make -C build-win -j8 citra_libretro   # deja el .dll en build-win/bin/Release/",
+        "note_lto": "ENABLE_LTO por default en este commit falla el LINK con mingw's GCC: CryptoPP's modes.cpp referencia thunks de vtable (_ZThn8_...) que LTO descarta en OTRA unidad de traduccion (ccm.cpp.obj/key.cpp.obj), 'referenced ... defined in discarded section (symbol from plugin)'. No es del patch ni del core en si -- es LTO + CryptoPP + este GCC. -DENABLE_LTO=OFF lo evita enteramente, a costa de un .dll un poco menos optimizado.",
+        "recipe": "cmake -B build-win -G \"Unix Makefiles\" -DCMAKE_BUILD_TYPE=Release -DENABLE_LIBRETRO=ON -DENABLE_QT=OFF -DENABLE_SDL2=OFF -DENABLE_WEB_SERVICE=OFF -DENABLE_TESTS=OFF -DENABLE_CUBEB=OFF -DENABLE_LTO=OFF && make -C build-win -j8 citra_libretro   # deja el .dll en build-win/bin/Release/",
         "output": "build-win/bin/Release/azahar_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "note": "Same repo and commit as Windows so both desktop platforms run the exact same 3DS core (including core/network ENet rooms for future online play). Uses bundled deps (-DUSE_SYSTEM_LIBS=OFF) to avoid Homebrew dylib dependencies.",
+        "repo": "https://github.com/azahar-emu/azahar.git",
+        "commit": "26e608f6fa292b27cda0ae8c84e148d17600a5e6",
+        "date": "2026-09-09",
+        "dir": "extern/mac/azahar",
+        "patches": [
+          "patches/azahar/windows-quiet-logging.patch",
+          "patches/azahar/async-shaders.patch"
+        ],
+        "submodules_recursive": true,
+        "recipe": "cmake -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DENABLE_LIBRETRO=ON -DENABLE_QT=OFF -DENABLE_SDL2=OFF -DENABLE_WEB_SERVICE=OFF -DENABLE_TESTS=OFF -DENABLE_CUBEB=OFF -DENABLE_LTO=OFF -DUSE_SYSTEM_LIBS=OFF -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew && ninja -C build-mac -j8 citra_libretro",
+        "output": "build-mac/bin/Release/azahar_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/azahar-emu/azahar.git",
+        "commit": "26e608f6fa292b27cda0ae8c84e148d17600a5e6",
+        "date": "2026-09-09",
+        "dir": "extern/linux/azahar",
+        "patches": [
+          "patches/azahar/async-shaders.patch"
+        ],
+        "submodules_recursive": true,
+        "recipe": "cmake -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_LIBRETRO=ON -DENABLE_QT=OFF -DENABLE_SDL2=OFF -DENABLE_WEB_SERVICE=OFF -DENABLE_ROOM=OFF && ninja -C build-linux citra_libretro",
+        "output": "build-linux/bin/Release/azahar_libretro.so"
       }
     },
     {
@@ -362,6 +656,26 @@
         "patches": [],
         "recipe": "make -f Makefile.libretro platform=win -j8",
         "output": "genesis_plus_gx_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/genesis-plus-gx.git",
+        "commit": "a7985a9c4278ac352f8ca7bb4d3cc6b36e9e3e7d",
+        "date": "2026-08-28",
+        "dir": "extern/mac/genesis-plus-gx",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -f Makefile.libretro platform=osx -j8",
+        "output": "genesis_plus_gx_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/genesis-plus-gx.git",
+        "commit": "a7985a9c4278ac352f8ca7bb4d3cc6b36e9e3e7d",
+        "date": "2026-08-28",
+        "dir": "extern/linux/genesis-plus-gx",
+        "patches": [],
+        "recipe": "make -f Makefile.libretro platform=unix -j$(nproc)",
+        "output": "genesis_plus_gx_libretro.so"
       }
     },
     {
@@ -394,6 +708,26 @@
         ],
         "recipe": "make -C libretro platform=win LTO= -j8",
         "output": "libretro/snes9x_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/snes9x.git",
+        "commit": "890b5d445538fe790aa3add3d5702c80f551e0ae",
+        "date": "2026-08-16",
+        "dir": "extern/mac/snes9x",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -C libretro platform=osx -j8",
+        "output": "libretro/snes9x_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/snes9x.git",
+        "commit": "890b5d445538fe790aa3add3d5702c80f551e0ae",
+        "date": "2026-08-16",
+        "dir": "extern/linux/snes9x",
+        "patches": [],
+        "recipe": "make -C libretro platform=unix -j$(nproc)",
+        "output": "libretro/snes9x_libretro.so"
       }
     },
     {
@@ -427,6 +761,143 @@
         ],
         "recipe": "make -f Makefile.libretro platform=win -j8",
         "output": "fceumm_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/libretro-fceumm.git",
+        "commit": "236ccdfc911e84c60fea6b9d0699c2d440a8de14",
+        "date": "2026-08-22",
+        "dir": "extern/mac/libretro-fceumm",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -f Makefile.libretro platform=osx -j8",
+        "output": "fceumm_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/libretro-fceumm.git",
+        "commit": "236ccdfc911e84c60fea6b9d0699c2d440a8de14",
+        "date": "2026-08-22",
+        "dir": "extern/linux/libretro-fceumm",
+        "patches": [],
+        "recipe": "make -f Makefile.libretro platform=unix -j$(nproc)",
+        "output": "fceumm_libretro.so"
+      }
+    },
+    {
+      "id": "fceumm_online",
+      "name": "FCEUmm (salas en línea)",
+      "systems": [
+        "Nintendo Entertainment System",
+        "Famicom"
+      ],
+      "note": "The one for the online rooms, where every device has to run the console exactly alike: its commit is the one the WEB publishes (baske-games-web, cores/consoles) and it only moves when that one does, together with src/netplay/room_console.cpp. The app keeps playing alone with 'fceumm'.",
+      "switch": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/libretro-fceumm.git",
+        "commit": "5cd4a43e16a7f3cd35628d481c347a0a98cfdfa2",
+        "date": "2025-09-13",
+        "dir": "extern/online/libretro-fceumm",
+        "patches": [
+          "patches/libretro-fceumm/local-changes.patch"
+        ],
+        "recipe": "make -f switch-so.mk -j4 NAME=fceumm_online",
+        "output": "fceumm_online_libretro.so",
+        "status": "untested"
+      },
+      "windows": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/libretro-fceumm.git",
+        "commit": "5cd4a43e16a7f3cd35628d481c347a0a98cfdfa2",
+        "date": "2025-09-13",
+        "dir": "extern/win/online/libretro-fceumm",
+        "patches": [
+          "patches/libretro-fceumm/local-changes.patch",
+          "patches/libretro-fceumm/windows-link.patch"
+        ],
+        "recipe": "make -f Makefile.libretro platform=win TARGET_NAME=fceumm_online -j8",
+        "output": "fceumm_online_libretro.dll",
+        "status": "untested"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/libretro-fceumm.git",
+        "commit": "5cd4a43e16a7f3cd35628d481c347a0a98cfdfa2",
+        "date": "2025-09-13",
+        "dir": "extern/mac/online/libretro-fceumm",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -f Makefile.libretro platform=osx TARGET_NAME=fceumm_online -j8",
+        "output": "fceumm_online_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/libretro-fceumm.git",
+        "commit": "5cd4a43e16a7f3cd35628d481c347a0a98cfdfa2",
+        "date": "2025-09-13",
+        "dir": "extern/linux/online/libretro-fceumm",
+        "patches": [],
+        "recipe": "make -f Makefile.libretro platform=unix TARGET_NAME=fceumm_online -j$(nproc)",
+        "output": "fceumm_online_libretro.so"
+      }
+    },
+    {
+      "id": "mupen64plus_next_online",
+      "name": "Mupen64Plus-Next (salas en línea)",
+      "systems": [
+        "Nintendo 64"
+      ],
+      "note": "The one for the online rooms, where every device has to run the console exactly alike: the web's tree (EmulatorJS's fork) at the commit the WEB publishes, with the web's own patch in ours (baske-games-web, cores/n64). It only moves when that one does, together with src/netplay/room_console.cpp. ONLINE_ROOM=1 is what makes it do the web's sums and leaves the recompiler out; without it the consoles part. The app keeps playing alone with 'mupen64plus_next'.",
+      "switch": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/mupen64plus-libretro-nx.git",
+        "commit": "4a3925d2861f17719586dffb178c1dd5339d3a68",
+        "date": "2026-01-17",
+        "dir": "extern/online/mupen64plus-libretro-nx",
+        "patches": [
+          "patches/mupen64plus-next-online/local-changes.patch",
+          "patches/mupen64plus-next/local-changes.patch"
+        ],
+        "recipe": "make -f switch-so.mk -j4 NAME=mupen64plus_next_online ONLINE_ROOM=1",
+        "output": "mupen64plus_next_online_libretro.so",
+        "status": "untested"
+      },
+      "windows": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/mupen64plus-libretro-nx.git",
+        "commit": "4a3925d2861f17719586dffb178c1dd5339d3a68",
+        "date": "2026-01-17",
+        "dir": "extern/win/online/mupen64plus-libretro-nx",
+        "patches": [
+          "patches/mupen64plus-next-online/local-changes.patch",
+          "patches/mupen64plus-next/windows.patch"
+        ],
+        "recipe": "make platform=win TARGET_NAME=mupen64plus_next_online ONLINE_ROOM=1 -j8",
+        "output": "mupen64plus_next_online_libretro.dll",
+        "status": "untested"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/mupen64plus-libretro-nx.git",
+        "commit": "4a3925d2861f17719586dffb178c1dd5339d3a68",
+        "date": "2026-01-17",
+        "dir": "extern/mac/online/mupen64plus-libretro-nx",
+        "patches": [
+          "patches/mupen64plus-next-online/local-changes.patch",
+          "patches/mupen64plus-next/macos.patch"
+        ],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make platform=osx TARGET_NAME=mupen64plus_next_online ONLINE_ROOM=1 -j8",
+        "output": "mupen64plus_next_online_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/mupen64plus-libretro-nx.git",
+        "commit": "4a3925d2861f17719586dffb178c1dd5339d3a68",
+        "date": "2026-01-17",
+        "dir": "extern/linux/online/mupen64plus-libretro-nx",
+        "patches": [
+          "patches/mupen64plus-next-online/local-changes.patch"
+        ],
+        "recipe": "make platform=unix TARGET_NAME=mupen64plus_next_online ONLINE_ROOM=1 -j$(nproc)",
+        "output": "mupen64plus_next_online_libretro.so"
       }
     },
     {
@@ -459,6 +930,26 @@
         ],
         "recipe": "make -f Makefile.libretro platform=win -j8",
         "output": "gambatte_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/gambatte-libretro.git",
+        "commit": "d9d6cd06382d1ced30de34d56d3609452323dab1",
+        "date": "2026-08-21",
+        "dir": "extern/mac/gambatte-libretro",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -f Makefile.libretro platform=osx -j8",
+        "output": "gambatte_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/gambatte-libretro.git",
+        "commit": "d9d6cd06382d1ced30de34d56d3609452323dab1",
+        "date": "2026-08-21",
+        "dir": "extern/linux/gambatte-libretro",
+        "patches": [],
+        "recipe": "make -f Makefile.libretro platform=unix -j$(nproc)",
+        "output": "gambatte_libretro.so"
       }
     },
     {
@@ -494,6 +985,26 @@
         ],
         "recipe": "make -C src/burner/libretro platform=win -j8",
         "output": "src/burner/libretro/fbneo_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/FBNeo.git",
+        "commit": "a251c76229f1637e433b93e29845039752771b6d",
+        "date": "2026-09-04",
+        "dir": "extern/mac/FBNeo",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -C src/burner/libretro platform=osx -j8",
+        "output": "src/burner/libretro/fbneo_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/FBNeo.git",
+        "commit": "a251c76229f1637e433b93e29845039752771b6d",
+        "date": "2026-09-04",
+        "dir": "extern/linux/FBNeo",
+        "patches": [],
+        "recipe": "make -C src/burner/libretro platform=unix -j$(nproc)",
+        "output": "src/burner/libretro/fbneo_libretro.so"
       }
     },
     {
@@ -522,6 +1033,235 @@
         "patches": [],
         "recipe": "make platform=windows CXX=\"g++ -static\" -j8   # \"windows\", not \"win\" (that one assumes a cross compiler), and the flags go through CXX because overriding LDFLAGS on the command line also kills the -shared the Makefile adds with +=. Without -static the .dll pulls libstdc++-6 and libgcc_s_seh-1 from the build machine. Built from devkitPro's MSYS2 with /mingw64/bin on the PATH: its make is the one that handles these generated rules.",
         "output": "dosbox_pure_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/schellingb/dosbox-pure.git",
+        "commit": "73e03aa145e0549ed4d5a20f8e65532714da33f5",
+        "date": "2026-09-15",
+        "dir": "extern/mac/dosbox-pure",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make platform=osx -j8",
+        "output": "dosbox_pure_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/schellingb/dosbox-pure.git",
+        "commit": "73e03aa145e0549ed4d5a20f8e65532714da33f5",
+        "date": "2026-09-15",
+        "dir": "extern/linux/dosbox-pure",
+        "patches": [],
+        "recipe": "make -j$(nproc)",
+        "output": "dosbox_pure_libretro.so"
+      }
+    },
+    {
+      "id": "snes9x_online",
+      "name": "Snes9x (salas en línea)",
+      "systems": [
+        "Super Nintendo"
+      ],
+      "note": "Pinned to baske-games-web cores/consoles commit 5a40cd5 for online room parity.",
+      "switch": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/snes9x.git",
+        "commit": "5a40cd5514e63e691e39141d64267798357a1424",
+        "date": "2026-12-27",
+        "dir": "extern/online/snes9x",
+        "patches": [],
+        "recipe": "make -f switch-so.mk -j4 NAME=snes9x_online",
+        "output": "snes9x_online_libretro.so"
+      },
+      "windows": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/snes9x.git",
+        "commit": "5a40cd5514e63e691e39141d64267798357a1424",
+        "date": "2026-12-27",
+        "dir": "extern/win/online/snes9x",
+        "patches": [],
+        "recipe": "make -C libretro platform=win TARGET_NAME=snes9x_online -j8",
+        "output": "libretro/snes9x_online_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/snes9x.git",
+        "commit": "5a40cd5514e63e691e39141d64267798357a1424",
+        "date": "2026-12-27",
+        "dir": "extern/mac/online/snes9x",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -C libretro platform=osx TARGET_NAME=snes9x_online -j8",
+        "output": "libretro/snes9x_online_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/snes9x.git",
+        "commit": "5a40cd5514e63e691e39141d64267798357a1424",
+        "date": "2026-12-27",
+        "dir": "extern/linux/online/snes9x",
+        "patches": [],
+        "recipe": "make -C libretro platform=unix TARGET_NAME=snes9x_online -j$(nproc)",
+        "output": "libretro/snes9x_online_libretro.so"
+      }
+    },
+    {
+      "id": "genesis_plus_gx_online",
+      "name": "Genesis Plus GX (salas en línea)",
+      "systems": [
+        "Mega Drive",
+        "Sega CD",
+        "Master System",
+        "SG-1000"
+      ],
+      "note": "Pinned to baske-games-web cores/consoles commit eca60ff for online room parity.",
+      "switch": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/Genesis-Plus-GX.git",
+        "commit": "eca60fff0d097150e0d8ec3a160543ca2c31a74a",
+        "date": "2026-12-27",
+        "dir": "extern/online/genesis-plus-gx",
+        "patches": [],
+        "recipe": "make -f switch-so.mk -j4 NAME=genesis_plus_gx_online",
+        "output": "genesis_plus_gx_online_libretro.so"
+      },
+      "windows": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/Genesis-Plus-GX.git",
+        "commit": "eca60fff0d097150e0d8ec3a160543ca2c31a74a",
+        "date": "2026-12-27",
+        "dir": "extern/win/online/genesis-plus-gx",
+        "patches": [],
+        "recipe": "make -f Makefile.libretro platform=win TARGET_NAME=genesis_plus_gx_online -j8",
+        "output": "genesis_plus_gx_online_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/Genesis-Plus-GX.git",
+        "commit": "eca60fff0d097150e0d8ec3a160543ca2c31a74a",
+        "date": "2026-12-27",
+        "dir": "extern/mac/online/genesis-plus-gx",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -f Makefile.libretro platform=osx TARGET_NAME=genesis_plus_gx_online -j8",
+        "output": "genesis_plus_gx_online_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/libretro/Genesis-Plus-GX.git",
+        "commit": "eca60fff0d097150e0d8ec3a160543ca2c31a74a",
+        "date": "2026-12-27",
+        "dir": "extern/linux/online/genesis-plus-gx",
+        "patches": [],
+        "recipe": "make -f Makefile.libretro platform=unix TARGET_NAME=genesis_plus_gx_online -j$(nproc)",
+        "output": "genesis_plus_gx_online_libretro.so"
+      }
+    },
+    {
+      "id": "fbneo_online",
+      "name": "FinalBurn Neo (salas en línea)",
+      "systems": [
+        "Arcade",
+        "Neo Geo",
+        "CPS1",
+        "CPS2",
+        "CPS3"
+      ],
+      "note": "Pinned to baske-games-web cores/arcade commit dedd04f for online room parity.",
+      "switch": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/FBNeo.git",
+        "commit": "dedd04f2de6423970e18a586991f87812034dc4f",
+        "date": "2026-12-27",
+        "dir": "extern/online/FBNeo",
+        "patches": [],
+        "recipe": "make -f switch-so.mk -j4 NAME=fbneo_online",
+        "output": "fbneo_online_libretro.so"
+      },
+      "windows": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/FBNeo.git",
+        "commit": "dedd04f2de6423970e18a586991f87812034dc4f",
+        "date": "2026-12-27",
+        "dir": "extern/win/online/fbneo",
+        "patches": [],
+        "recipe": "make -C src/burner/libretro platform=win TARGET_NAME=fbneo_online -j8",
+        "output": "src/burner/libretro/fbneo_online_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/FBNeo.git",
+        "commit": "dedd04f2de6423970e18a586991f87812034dc4f",
+        "date": "2026-12-27",
+        "dir": "extern/mac/online/fbneo",
+        "patches": [],
+        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -C src/burner/libretro platform=osx TARGET_NAME=fbneo_online -j8",
+        "output": "src/burner/libretro/fbneo_online_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/EmulatorJS/FBNeo.git",
+        "commit": "dedd04f2de6423970e18a586991f87812034dc4f",
+        "date": "2026-12-27",
+        "dir": "extern/linux/online/fbneo",
+        "patches": [],
+        "recipe": "make -C src/burner/libretro platform=unix TARGET_NAME=fbneo_online -j$(nproc)",
+        "output": "src/burner/libretro/fbneo_online_libretro.so"
+      }
+    },
+    {
+      "id": "mgba_online",
+      "name": "mGBA (Cable Link)",
+      "systems": [
+        "Game Boy Advance",
+        "Game Boy",
+        "Game Boy Color"
+      ],
+      "note": "Dual-console lockstep GB/GBC/GBA Cable Link compatible with baske-games-web (thenick775/mgba @ 86d7481 + onoke_gba_link.c). Single-thread lock-free SPSC design works on macOS, Linux, Windows and Switch.",
+      "switch": {
+        "origin": "source",
+        "repo": "https://github.com/thenick775/mgba.git",
+        "commit": "86d74811c72a87ac3312b39f6ecca6c3cf97844f",
+        "date": "2026-12-27",
+        "dir": "extern/online/mgba",
+        "patches": [
+          "patches/mgba-online/local-changes.patch"
+        ],
+        "recipe": "./build-gba.sh extern/online/mgba mgba_online",
+        "output": "mgba_online_libretro.so"
+      },
+      "windows": {
+        "origin": "source",
+        "repo": "https://github.com/thenick775/mgba.git",
+        "commit": "86d74811c72a87ac3312b39f6ecca6c3cf97844f",
+        "date": "2026-12-27",
+        "dir": "extern/win/online/mgba",
+        "patches": [
+          "patches/mgba-online/local-changes.patch"
+        ],
+        "recipe": "cmake -B build-win -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBRETRO=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DUSE_MINIZIP=ON -DUSE_PNG=OFF -DUSE_LIBZIP=OFF -DUSE_FFMPEG=OFF -DUSE_DISCORD_RPC=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_EPOXY=OFF -DUSE_LUA=OFF -DUSE_JSON_C=OFF -DUSE_FREETYPE=OFF -DZLIB_USE_STATIC_LIBS=ON && ninja -C build-win mgba_libretro && cp -f build-win/mgba_libretro.dll build-win/mgba_online_libretro.dll",
+        "output": "build-win/mgba_online_libretro.dll"
+      },
+      "macos": {
+        "origin": "source",
+        "repo": "https://github.com/thenick775/mgba.git",
+        "commit": "86d74811c72a87ac3312b39f6ecca6c3cf97844f",
+        "date": "2026-12-27",
+        "dir": "extern/mac/online/mgba",
+        "patches": [
+          "patches/mgba-online/local-changes.patch"
+        ],
+        "recipe": "cmake -B build-mac -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DBUILD_LIBRETRO=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DUSE_MINIZIP=ON -DUSE_PNG=OFF -DUSE_LIBZIP=OFF -DUSE_FFMPEG=OFF -DUSE_DISCORD_RPC=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_EPOXY=OFF -DUSE_LUA=OFF -DUSE_JSON_C=OFF -DUSE_FREETYPE=OFF -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew && ninja -C build-mac mgba_libretro && cp -f build-mac/mgba_libretro.dylib build-mac/mgba_online_libretro.dylib",
+        "output": "build-mac/mgba_online_libretro.dylib"
+      },
+      "linux": {
+        "origin": "source",
+        "repo": "https://github.com/thenick775/mgba.git",
+        "commit": "86d74811c72a87ac3312b39f6ecca6c3cf97844f",
+        "date": "2026-12-27",
+        "dir": "extern/linux/online/mgba",
+        "patches": [
+          "patches/mgba-online/local-changes.patch"
+        ],
+        "recipe": "cmake -B build-linux -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBRETRO=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DUSE_MINIZIP=ON -DUSE_PNG=OFF -DUSE_LIBZIP=OFF -DUSE_FFMPEG=OFF -DUSE_DISCORD_RPC=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_EPOXY=OFF -DUSE_LUA=OFF -DUSE_JSON_C=OFF -DUSE_FREETYPE=OFF && ninja -C build-linux mgba_libretro && cp -f build-linux/mgba_libretro.so build-linux/mgba_online_libretro.so",
+        "output": "build-linux/mgba_online_libretro.so"
       }
     }
   ]

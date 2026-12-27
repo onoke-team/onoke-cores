@@ -1,0 +1,16 @@
+--- /opt/ejs-build/build/compile/RetroArch/Makefile.emulatorjs	2026-12-20 01:19:44.007296200 -0300
++++ compile/RetroArch/Makefile.emulatorjs	2026-12-23 02:15:05.319015771 -0300
+@@ -306,7 +306,7 @@
+    LDFLAGS += -O2 -g -s ASSERTIONS=1
+    CFLAGS += -O2 -g
+ else
+-   LDFLAGS += -O3
++   LDFLAGS += -O3 $(EXTRA_LD)
+    # WARNING: some optimizations can break some cores (ex: LTO breaks tyrquake)
+    ifeq ($(LTO), 1)
+       LDFLAGS += -flto
+--- a/emulatorjs/build-emulatorjs.sh
++++ b/emulatorjs/build-emulatorjs.sh
+@@ -115,1 +115,1 @@
+-    pthread=32
++    pthread=12

@@ -1,0 +1,222 @@
+diff --git a/Makefile b/Makefile
+index 376b6df..306782b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -548,7 +548,7 @@ else ifeq ($(platform), emscripten)
+ 	TARGET := $(TARGET_NAME)_libretro_$(platform).bc
+ 	HAVE_RZLIB := 1
+ 	STATIC_LINKING := 1
+-	PLATCFLAGS += -D__EMSCRIPTEN__
++	PLATCFLAGS += -D__EMSCRIPTEN__ -include $(CORE_DIR)/mame2003/onoke_net.h
+ 
+ 	ifeq ($(EMULATORJS_THREADS), 1)
+ 		LDFLAGS += -pthread
+diff --git a/Makefile.common b/Makefile.common
+index 1e16b85..6a7c492 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -27,6 +27,7 @@ COREDEFINES += -D__LIBRETRO__ -DPI=3.1415927 -DM_PI=3.1415927
+ 
+ SOURCES_C := \
+ 	$(CORE_DIR)/mame2003/mame2003.c \
++	$(CORE_DIR)/mame2003/onoke_net.c \
+ 	$(CORE_DIR)/mame2003/core_options.c \
+ 	$(CORE_DIR)/mame2003/video.c
+ 
+diff --git a/src/drivers/ddragon.c b/src/drivers/ddragon.c
+index 09610f0..f5a96c9 100644
+--- a/src/drivers/ddragon.c
++++ b/src/drivers/ddragon.c
+@@ -149,6 +149,17 @@ static MACHINE_INIT( ddragonb )
+ 	snd_cpu = 2;
+ }
+ 
++/* Onoke: which bank is in place was not in the state. The write itself also wakes the other
++ * processor when that one is not busy: not here. */
++static WRITE_HANDLER( ddragon_bankswitch_w );
++static void ddragon2_restore_state(void)
++{
++	const int busy = dd_sub_cpu_busy;
++	dd_sub_cpu_busy = 0x10;
++	ddragon_bankswitch_w(0, m_ddragon_sub_port);
++	dd_sub_cpu_busy = busy;
++}
++
+ static MACHINE_INIT( ddragon2 )
+ {
+ 	m_sprite_irq = IRQ_LINE_NMI;
+@@ -157,6 +168,12 @@ static MACHINE_INIT( ddragon2 )
+ 	technos_video_hw = 2;
+ 	dd_sub_cpu_busy = 0x10;
+ 	snd_cpu = 2;
++
++	state_save_register_int("ddragon2", 0, "dd_sub_cpu_busy", &dd_sub_cpu_busy);
++	state_save_register_int("ddragon2", 0, "scrollx_hi", &ddragon_scrollx_hi);
++	state_save_register_int("ddragon2", 0, "scrolly_hi", &ddragon_scrolly_hi);
++	state_save_register_UINT8("ddragon2", 0, "bank", &m_ddragon_sub_port, 1);
++	state_save_register_func_postload(ddragon2_restore_state);
+ }
+ 
+ /*****************************************************************************/
+diff --git a/src/fileio.c b/src/fileio.c
+index c71f9d7..c34b35d 100644
+--- a/src/fileio.c
++++ b/src/fileio.c
+@@ -68,8 +68,12 @@ static int checksum_file(int pathtype, int pathindex, const char *file, UINT8 **
+ 	mame_fopen
+ ***************************************************************************/
+ 
++extern int onoke_net_no_files(void);
++
+ mame_file *mame_fopen(const char *gamename, const char *filename, int filetype, int openforwrite)
+ {
++	if ((filetype == FILETYPE_NVRAM || filetype == FILETYPE_HIGHSCORE || filetype == FILETYPE_CONFIG || filetype == FILETYPE_MEMCARD || filetype == FILETYPE_IMAGE_DIFF) && onoke_net_no_files())
++		return NULL;
+ 	/* first verify that we aren't trying to open read-only types as writeables */
+ 	switch (filetype)
+ 	{
+@@ -1182,6 +1186,19 @@ mame_file *spawn_bootstrap_nvram(unsigned char const *bootstrap_nvram, unsigned
+ {
+   mame_file *nvram_file = NULL;
+ 
++	if (onoke_net_no_files())
++	{
++		mame_file *made = calloc(1, sizeof(*made));
++		if (!made || !(made->data = malloc(nvram_length))) { free(made); return NULL; }
++		memcpy(made->data, bootstrap_nvram, nvram_length);
++		made->length = nvram_length;
++		made->type = RAM_FILE;
++#ifdef DEBUG_COOKIE
++		made->debug_cookie = DEBUG_COOKIE;
++#endif
++		return made;
++	}
++
+   log_cb(RETRO_LOG_INFO, LOGPRE "Generating bootstrap nvram for %s\n", options.romset_filename_noext);
+ 
+   nvram_file = mame_fopen(options.romset_filename_noext, 0, FILETYPE_NVRAM, 1);
+diff --git a/src/machine/irobot_machine.c b/src/machine/irobot_machine.c
+index 7a91dc8..690f686 100644
+--- a/src/machine/irobot_machine.c
++++ b/src/machine/irobot_machine.c
+@@ -8,6 +8,7 @@
+ #include "cpuintrf.h"
+ #include "cpu/m6809/m6809.h"
+ #include "irobot.h"
++#include "state.h"
+ 
+ /* Note:
+  * There's probably something wrong with the way the Mathbox gets started.
+@@ -43,6 +44,7 @@ static UINT8 *comRAM[2], *mbRAM, *mbROM;
+ static UINT8 irobot_control_num = 0;
+ static UINT8 irobot_statwr;
+ static UINT8 irobot_out0;
++static UINT8 irobot_rombank;
+ static UINT8 irobot_outx,irobot_mpage;
+ 
+ static UINT8 *irobot_combase_mb;
+@@ -148,6 +150,8 @@ WRITE_HANDLER( irobot_rom_banksel_w )
+ {
+ 	UINT8 *RAM = memory_region(REGION_CPU1);
+ 
++	irobot_rombank = data;
++
+ 	switch ((data & 0x0E) >> 1)
+ 	{
+ 		case 0:
+@@ -188,6 +192,24 @@ static void scanline_callback(int scanline)
+ }
+ 
+ static void irmb_done_callback (int param);
++
++/* Onoke: nothing of all this was in the state, and the mathbox never ends with the memory of
++ * another moment: loading a saved game hung. */
++static UINT32 irmb_regs[16];
++static UINT32 irmb_latch;
++static void irobot_restore_state(void)
++{
++	const UINT8 outx = irobot_outx;
++	irobot_rom_banksel_w(0, irobot_rombank);
++	irobot_out0_w(0, irobot_out0);
++	irobot_outx = outx;
++	irobot_combase = comRAM[irobot_statwr >> 7];
++	irobot_combase_mb = comRAM[(irobot_statwr >> 7) ^ 1];
++	irobot_bufsel = irobot_statwr & 0x02;
++	timer_adjust(irvg_timer, irvg_running ? TIME_IN_MSEC(5) : TIME_NEVER, 0, 0);
++	timer_adjust(irmb_timer, irmb_running ? TIME_IN_USEC(500) : TIME_NEVER, 0, 0);
++}
++
+ MACHINE_INIT( irobot )
+ {
+ 	UINT8 *MB = memory_region(REGION_CPU2);
+@@ -212,6 +234,20 @@ MACHINE_INIT( irobot )
+ 	irobot_combase = comRAM[0];
+ 	irobot_combase_mb = comRAM[1];
+ 	irobot_outx = 0;
++
++	state_save_register_UINT8("irobot", 0, "mathbox", mbRAM, 0x4000);
++	state_save_register_UINT32("irobot", 0, "regs", irmb_regs, 16);
++	state_save_register_UINT32("irobot", 0, "latch", &irmb_latch, 1);
++	state_save_register_UINT8("irobot", 0, "vg_clear", &irvg_clear, 1);
++	state_save_register_UINT8("irobot", 0, "vblank", &irvg_vblank, 1);
++	state_save_register_UINT8("irobot", 0, "vg_running", &irvg_running, 1);
++	state_save_register_UINT8("irobot", 0, "mb_running", &irmb_running, 1);
++	state_save_register_UINT8("irobot", 0, "control", &irobot_control_num, 1);
++	state_save_register_UINT8("irobot", 0, "statwr", &irobot_statwr, 1);
++	state_save_register_UINT8("irobot", 0, "out0", &irobot_out0, 1);
++	state_save_register_UINT8("irobot", 0, "outx", &irobot_outx, 1);
++	state_save_register_UINT8("irobot", 0, "rombank", &irobot_rombank, 1);
++	state_save_register_func_postload(irobot_restore_state);
+ }
+ 
+ WRITE_HANDLER( irobot_control_w )
+diff --git a/src/mame2003/mame2003.c b/src/mame2003/mame2003.c
+index 41bb85d..d4414d9 100644
+--- a/src/mame2003/mame2003.c
++++ b/src/mame2003/mame2003.c
+@@ -49,9 +49,9 @@ static struct retro_message                frontend_message;
+ struct retro_perf_callback                 perf_cb;
+ retro_environment_t                        environ_cb         = NULL;
+ retro_video_refresh_t                      video_cb           = NULL;
+-static retro_input_poll_t                  poll_cb            = NULL;
+-static retro_input_state_t                 input_cb           = NULL;
+-static retro_audio_sample_batch_t          audio_batch_cb     = NULL;
++retro_input_poll_t                  poll_cb            = NULL;
++retro_input_state_t                 input_cb           = NULL;
++retro_audio_sample_batch_t          audio_batch_cb     = NULL;
+ retro_set_led_state_t                      led_state_cb       = NULL;
+ struct retro_audio_buffer_status_callback  buf_status_cb;
+ 
+@@ -234,6 +234,9 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
+ }
+ 
+ 
++extern void onoke_net_opening(const char *path);
++extern void onoke_net_plugged(unsigned port, unsigned device);
++
+ bool retro_load_game(const struct retro_game_info *game)
+ {
+   struct retro_controller_info input_subdevice_ports[MAX_PLAYER_COUNT + 1];
+@@ -247,6 +250,7 @@ bool retro_load_game(const struct retro_game_info *game)
+     log_cb(RETRO_LOG_ERROR, LOGPRE "Content path is not set. Exiting!\n");
+     return false;
+   }
++  onoke_net_opening(game->path);
+ 
+   log_cb(RETRO_LOG_INFO, LOGPRE "Full content path %s\n", game->path);
+   if(!path_is_valid(game->path))
+@@ -751,7 +755,14 @@ void retro_set_input_state(retro_input_state_t cb) { input_cb = cb; }
+ /* We are by convention passing "display" value used for mapping to core enums and player # masks to these macros.   */
+ /* (Display Index - 1) can be used for indexed data structures.                                                      */
+ 
++static void plug_in(unsigned in_port, unsigned device);
+ void retro_set_controller_port_device(unsigned in_port, unsigned device)
++{
++  onoke_net_plugged(in_port, device);
++  plug_in(in_port, device);
++}
++
++static void plug_in(unsigned in_port, unsigned device)
+ {
+   static bool run_update = false;
+   if (in_port == (options.content_flags[CONTENT_CTRL_COUNT] - 1) ) run_update = true;

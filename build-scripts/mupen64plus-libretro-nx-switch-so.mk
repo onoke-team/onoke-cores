@@ -6,6 +6,9 @@
 #   make -f switch-so.mk -j4
 # Output: mupen64plus_next_libretro.so  -> sdmc:/switch/onoke/cores/
 #
+# The one for the online rooms is the same recipe on the web's tree, under another name:
+#   make -f switch-so.mk -j4 NAME=mupen64plus_next_online ONLINE_ROOM=1
+#
 # How it works:
 #  1) `make platform=libnx` (the core's Makefile) -> includes base_tools (which pins the
 #     devkitA64 toolchain by itself), STATIC_LINKING=1 ->
@@ -23,13 +26,14 @@
 DKA64  := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 CC     := $(DKA64)gcc
 LIBGCC := $(shell $(CC) -print-libgcc-file-name)
-PARTIAL := mupen64plus_next_libretro_libnx.a
+NAME    ?= mupen64plus_next
+PARTIAL := $(NAME)_libretro_libnx.a
 
 # A C++ core: libstdc++ is linked in STATICALLY (the host does not export all of
 # iostream/regex/locale; the libretro API is C and no C++ objects cross -> self-contained
 # and safe). The version script leaves those symbols LOCAL (they do not clash with the
 # host's libstdc++).
-mupen64plus_next_libretro.so: $(PARTIAL)
+$(NAME)_libretro.so: $(PARTIAL)
 	$(CC) -shared -fPIC -nostdlib \
 	  -Wl,--hash-style=sysv -Wl,--unresolved-symbols=ignore-all \
 	  -Wl,--whole-archive $(PARTIAL) -Wl,--no-whole-archive \
@@ -39,12 +43,12 @@ mupen64plus_next_libretro.so: $(PARTIAL)
 
 # Forces the core's official build (which produces the .a).
 $(PARTIAL): FORCE
-	$(MAKE) platform=libnx -j4
+	$(MAKE) platform=libnx TARGET_NAME=$(NAME) -j4
 
 FORCE:
 
 clean:
-	$(MAKE) platform=libnx clean
-	rm -f mupen64plus_next_libretro.so
+	$(MAKE) platform=libnx TARGET_NAME=$(NAME) clean
+	rm -f $(NAME)_libretro.so
 
 .PHONY: clean FORCE

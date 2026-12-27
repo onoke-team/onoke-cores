@@ -4,6 +4,9 @@
 #   make -f switch-so.mk -j4
 # Output: fceumm_libretro.so  -> sdmc:/switch/onoke/cores/
 #
+# The one for the online rooms is the same recipe on another commit, under another name:
+#   make -f switch-so.mk -j4 NAME=fceumm_online
+#
 # Same pattern as the rest: upstream's libnx target (Makefile.libretro line 327) sets
 # STATIC_LINKING=1 and leaves a .a, and we relink it as a .so with what the loader needs --
 # sysv hashes (it walks DT_HASH) and unresolved symbols left to the host (see HOST_SYMS and
@@ -18,7 +21,8 @@
 DKA64  := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 CC     := $(DKA64)gcc
 LIBGCC := $(shell $(CC) -print-libgcc-file-name)
-PARTIAL := fceumm_libretro_libnx.a
+NAME    ?= fceumm
+PARTIAL := $(NAME)_libretro_libnx.a
 
 LRC := src/drivers/libretro/libretro-common
 
@@ -40,7 +44,7 @@ EXTRA_CFLAGS := -O2 -fPIC -ffunction-sections -fdata-sections \
   -DSWITCH=1 -D__SWITCH__ -DHAVE_LIBNX -D__LIBRETRO__ -DHAVE_STDINT_H \
   -I$(LRC)/include -I src/drivers/libretro -I$(DEVKITPRO)/libnx/include
 
-fceumm_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
+$(NAME)_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
 	$(CC) -shared -fPIC -nostdlib \
 	  -Wl,--hash-style=sysv -Wl,--unresolved-symbols=ignore-all \
 	  -Wl,--whole-archive $(PARTIAL) -Wl,--no-whole-archive \
@@ -51,7 +55,7 @@ fceumm_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
 	@echo "OK -> $@ (copy to sdmc:/switch/onoke/cores/)"
 
 $(PARTIAL): FORCE
-	$(MAKE) -f Makefile.libretro platform=libnx -j4
+	$(MAKE) -f Makefile.libretro platform=libnx TARGET_NAME=$(NAME) -j4
 
 FORCE:
 
@@ -59,7 +63,7 @@ FORCE:
 	$(CC) $(EXTRA_CFLAGS) -c $< -o $@
 
 clean:
-	$(MAKE) -f Makefile.libretro platform=libnx clean
-	rm -f $(EXTRA_OBJS) fceumm_libretro.so
+	$(MAKE) -f Makefile.libretro platform=libnx TARGET_NAME=$(NAME) clean
+	rm -f $(EXTRA_OBJS) $(NAME)_libretro.so
 
 .PHONY: clean FORCE

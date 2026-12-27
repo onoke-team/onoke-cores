@@ -41,7 +41,7 @@ index 1c29ad0..0deeea6 100644
  #else
  #    include <sys/mman.h>
  #endif
-@@ -36,6 +68,35 @@ public:
+@@ -36,6 +68,48 @@ public:
  #    else
          m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON | MAP_PRIVATE | MAP_JIT, -1, 0);
  #    endif
@@ -50,15 +50,25 @@ index 1c29ad0..0deeea6 100644
 +        m_src = std::aligned_alloc(0x1000, (size + 0xFFF) & ~std::size_t{0xFFF});
 +        if (m_src != nullptr) {
 +            m_size = (size + 0xFFF) & ~std::size_t{0xFFF};
++            // baske: virtmemLock() has to stay held across svcMapProcessCodeMemory too, not
++            // just the virtmemFindCodeMemory/virtmemAddReservation search -- releasing it in
++            // between (as this originally did) is what made svcSetProcessMemoryPermission
++            // fail with 0xd401 on real hardware. A reservation only keeps libnx's OWN
++            // allocator from handing the same range to another virtmemFindCodeMemory call;
++            // it does not close the kernel-level mapping race between two threads (each ARM11
++            // core's JIT is set up on its own host thread, both around the same time on
++            // boot) if the actual svc call happens after the lock is already released.
++            // melonDS's own ARMJIT_Memory.cpp (src/ARMJIT_Memory.cpp, Init()) does the
++            // map+permission calls inside the same locked section for exactly this reason.
 +            virtmemLock();
 +            void* alias = virtmemFindCodeMemory(m_size, 0x1000);
 +            if (alias != nullptr)
 +                m_rv = virtmemAddReservation(alias, m_size);
-+            virtmemUnlock();
 +
-+            if (alias != nullptr &&
++            bool mapped = alias != nullptr &&
 +                svcMapProcessCodeMemory(envGetOwnProcessHandle(), (unsigned long)alias,
-+                                        (unsigned long)m_src, m_size) == 0) {
++                                        (unsigned long)m_src, m_size) == 0;
++            if (mapped) {
 +                m_memory = (std::uint32_t*)alias;
 +                printf("[JIT] bloque de codigo mapeado en %p (%u bytes)\n",
 +                       (void*)alias, (unsigned)m_size);
@@ -67,7 +77,10 @@ index 1c29ad0..0deeea6 100644
 +                // before emitting, leaving the initial state to chance invites an
 +                // "Instruction Abort" that is hard to trace. melonDS does exactly this.
 +                nx_set_perm(OAKNUT_NX_PERM_RW, "RW inicial");
-+            } else {
++            }
++            virtmemUnlock();
++
++            if (!mapped) {
 +                printf("[JIT] FALLO al mapear memoria de codigo: alias=%p. Sin JIT no hay "
 +                       "emulacion posible.\n", (void*)alias);
 +                std::free(m_src);
@@ -77,7 +90,7 @@ index 1c29ad0..0deeea6 100644
  #else
          m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON | MAP_PRIVATE, -1, 0);
  #endif
-@@ -51,6 +112,14 @@ public:
+@@ -51,6 +125,14 @@ public:
  
  #if defined(_WIN32)
          VirtualFree((void*)m_memory, 0, MEM_RELEASE);
@@ -92,7 +105,7 @@ index 1c29ad0..0deeea6 100644
  #else
          munmap(m_memory, m_size);
  #endif
-@@ -66,9 +135,33 @@ public:
+@@ -66,9 +148,33 @@ public:
          return m_memory;
      }
  
@@ -127,7 +140,7 @@ index 1c29ad0..0deeea6 100644
  #    if TARGET_OS_IPHONE
          mprotect(m_memory, m_size, PROT_READ | PROT_EXEC);
  #    else
-@@ -79,7 +172,9 @@ public:
+@@ -79,7 +185,9 @@ public:
  
      void unprotect()
      {
@@ -138,7 +151,7 @@ index 1c29ad0..0deeea6 100644
  #    if TARGET_OS_IPHONE
          mprotect(m_memory, m_size, PROT_READ | PROT_WRITE);
  #    else
-@@ -94,6 +189,11 @@ public:
+@@ -94,6 +202,11 @@ public:
          sys_icache_invalidate(mem, size);
  #elif defined(_WIN32)
          FlushInstructionCache(GetCurrentProcess(), mem, size);
@@ -150,7 +163,7 @@ index 1c29ad0..0deeea6 100644
  #else
          static std::size_t icache_line_size = 0x10000, dcache_line_size = 0x10000;
  
-@@ -136,8 +236,12 @@ public:
+@@ -136,8 +249,12 @@ public:
      }
  
  protected:

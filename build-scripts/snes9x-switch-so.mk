@@ -22,7 +22,8 @@
 DKA64  := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 CC     := $(DKA64)gcc
 LIBGCC := $(shell $(CC) -print-libgcc-file-name)
-PARTIAL := libretro/snes9x_libretro_libnx.a
+NAME    ?= snes9x
+PARTIAL := libretro/$(NAME)_libretro_libnx.a
 
 LRC := libretro/libretro-common
 
@@ -44,7 +45,7 @@ EXTRA_CFLAGS := -O2 -fPIC -ffunction-sections -fdata-sections \
   -DSWITCH=1 -D__SWITCH__ -DHAVE_LIBNX -D__LIBRETRO__ -DHAVE_STDINT_H \
   -I$(LRC)/include -I libretro -I$(DEVKITPRO)/libnx/include
 
-snes9x_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
+$(NAME)_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
 	$(CC) -shared -fPIC -nostdlib \
 	  -Wl,--hash-style=sysv -Wl,--unresolved-symbols=ignore-all \
 	  -Wl,--whole-archive $(PARTIAL) -Wl,--no-whole-archive \
@@ -55,7 +56,7 @@ snes9x_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
 	@echo "OK -> $@ (copy to sdmc:/switch/onoke/cores/)"
 
 $(PARTIAL): FORCE
-	$(MAKE) -C libretro platform=libnx -j4
+	$(MAKE) -C libretro platform=libnx TARGET_NAME=$(NAME) -j4
 
 FORCE:
 
@@ -63,7 +64,7 @@ FORCE:
 	$(CC) $(EXTRA_CFLAGS) -c $< -o $@
 
 clean:
-	$(MAKE) -C libretro platform=libnx clean
-	rm -f $(EXTRA_OBJS) snes9x_libretro.so
+	$(MAKE) -C libretro platform=libnx TARGET_NAME=$(NAME) clean
+	rm -f $(EXTRA_OBJS) $(NAME)_libretro.so
 
 .PHONY: clean FORCE

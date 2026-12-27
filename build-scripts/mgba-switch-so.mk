@@ -15,18 +15,23 @@
 DKA64  := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 CC     := $(DKA64)gcc
 LIBGCC := $(shell $(CC) -print-libgcc-file-name)
+NAME    ?= mgba
 PARTIAL := build-nx/mgba_libretro.a
 
-mgba_libretro.so: $(PARTIAL)
+# Keep the version script when present (upstream libretro/mgba); skip for trees
+# like mgba_online (thenick775/mgba) that also export onoke_gba_* symbols.
+VERSION_SCRIPT := $(if $(wildcard src/platform/libretro/link.T),-Wl,--version-script=src/platform/libretro/link.T,)
+
+$(NAME)_libretro.so: $(PARTIAL)
 	$(CC) -shared -fPIC -nostdlib \
 	  -Wl,--hash-style=sysv -Wl,--unresolved-symbols=ignore-all \
 	  -Wl,--whole-archive $(PARTIAL) -Wl,--no-whole-archive \
-	  -Wl,--version-script=src/platform/libretro/link.T \
+	  $(VERSION_SCRIPT) \
 	  -o $@ $(LIBGCC)
 	@$(DKA64)strip --strip-debug $@
 	@echo "OK -> $@ (copy to sdmc:/switch/onoke/cores/)"
 
 clean:
-	rm -f mgba_libretro.so
+	rm -f $(NAME)_libretro.so
 
 .PHONY: clean

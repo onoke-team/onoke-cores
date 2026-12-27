@@ -1,0 +1,722 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2a6dcb9..1bc526a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -451,6 +451,40 @@ elseif (WIN32)
+     endif()
+ elseif (CMAKE_SYSTEM_NAME MATCHES "^(Linux|kFreeBSD|GNU|SunOS)$")
+     set(PLATFORM_LIBRARIES rt)
++elseif (CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
++    # Same GL stack Onoke's own Borealis links against on Switch (see ../../CMakeLists.txt):
++    # glfw3/EGL/glapi/drm_nouveau resolve OpenGL through the console's driver, nx/m are
++    # libnx and libm.
++    set(PLATFORM_LIBRARIES glfw3 EGL glapi drm_nouveau nx m)
++    # dynarmic's arm64 backend only calls oaknut::CodeBlock's protect()/unprotect() (the
++    # actual svcSetProcessMemoryPermission RW<->RX flip that makes W^X work at all) when
++    # DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT is on -- see externals/dynarmic's own
++    # backend/arm64/address_space.h, ProtectCodeMemory()/UnprotectCodeMemory(), gated on
++    # `__APPLE__`/`__OpenBSD__` or this option, never __SWITCH__. Without it the JIT's code
++    # buffer sits in the RW state CodeBlock's constructor leaves it in and is NEVER flipped
++    # to RX -- the crash on the very first jit->Run() (a genuine Instruction Abort on
++    # non-executable memory, silent because the code path that would report the permission
++    # flip failing is the one that's compiled out) has nothing to do with the flip mechanism
++    # itself, which works; dynarmic just never calls it here.
++    set(DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT ON CACHE BOOL "" FORCE)
++    # newlib gates asprintf/vasprintf (and other GNU extensions) behind __GNU_VISIBLE,
++    # which only turns on with this defined. libressl's ssl_cert.c and a_time_tm.c call
++    # asprintf() without defining it themselves, same shape as the _GNU_SOURCE gaps already
++    # patched for PPSSPP and Citra on this platform.
++    add_compile_definitions(_GNU_SOURCE)
++    # cryptopp's AutoSeededRandomPool (config_os.h) only exists when OS_RNG_AVAILABLE is
++    # defined, and config_os.h only turns that on by itself when CRYPTOPP_UNIX_AVAILABLE is
++    # -- which needs __unix__/__MACH__/__NetBSD__/__sun, none of which newlib defines. The
++    # NonblockingRng it would otherwise use opens /dev/urandom, which does not exist here
++    # either; USE_FREEBSD_ARC4RANDOM redirects it to arc4random_buf() instead, which this
++    # project already implements against libnx's randomGet() (see
++    # externals/switch-compat/src/arc4random_switch.c, swapped in for libressl's own
++    # compat/arc4random.c for the identical reason).
++    add_compile_definitions(OS_RNG_AVAILABLE NONBLOCKING_RNG_AVAILABLE USE_FREEBSD_ARC4RANDOM)
++    # Global, not per-target: every gap found so far (dlfcn.h, sys/un.h, and whatever the
++    # next one turns out to be) is a header newlib simply does not ship, needed by code that
++    # never actually exercises what it declares on this platform. See externals/switch-compat/.
++    include_directories(${CMAKE_SOURCE_DIR}/externals/switch-compat/include)
+ endif()
+ 
+ # Setup a custom clang-format target (if clang-format can be found) that will run
+diff --git a/externals/CMakeLists.txt b/externals/CMakeLists.txt
+index a63ee57..0c4e7df 100644
+--- a/externals/CMakeLists.txt
++++ b/externals/CMakeLists.txt
+@@ -46,6 +46,15 @@ else()
+         ${CMAKE_SOURCE_DIR}/externals/boost/libs/iostreams/src/mapped_file.cpp
+     )
+     target_link_libraries(boost_iostreams PUBLIC boost)
++    if (CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
++        # newlib/libnx has no <sys/mman.h> (Horizon has no POSIX mmap) -- mapped_file.cpp
++        # needs one to even compile. See externals/boost/switch-compat/ for what the shim
++        # actually does and why a real mmap is not required for how this app uses it.
++        target_sources(boost_iostreams PRIVATE
++            ${CMAKE_SOURCE_DIR}/externals/boost/switch-compat/mman_switch.c)
++        target_include_directories(boost_iostreams PRIVATE
++            ${CMAKE_SOURCE_DIR}/externals/boost/switch-compat)
++    endif()
+     # Add additional boost libs here; remember to ALIAS them in the root CMakeLists!
+ endif()
+ 
+diff --git a/externals/glad/CMakeLists.txt b/externals/glad/CMakeLists.txt
+index c43ae47..80c8ad8 100644
+--- a/externals/glad/CMakeLists.txt
++++ b/externals/glad/CMakeLists.txt
+@@ -10,3 +10,12 @@ target_include_directories(glad PUBLIC "include/")
+ if ("${CMAKE_SYSTEM_NAME}" MATCHES "Linux")
+     target_link_libraries(glad PRIVATE dl)
+ endif()
++
++if (CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
++    # newlib has no <dlfcn.h> (no dynamic linker on Horizon). glad.c's open_gl()/close_gl()
++    # -- the dlopen-based auto-loader behind the zero-arg gladLoadGL() -- is never actually
++    # called here (citra_libretro.cpp uses gladLoadGLLoader() with its own proc-address
++    # callback instead), so a stub that only satisfies the compiler is enough. See
++    # externals/switch-compat/include/dlfcn.h.
++    target_include_directories(glad PRIVATE ${CMAKE_SOURCE_DIR}/externals/switch-compat/include)
++endif()
+diff --git a/externals/httplib/httplib.h b/externals/httplib/httplib.h
+index c49e50e..2d49d4f 100644
+--- a/externals/httplib/httplib.h
++++ b/externals/httplib/httplib.h
+@@ -172,7 +172,9 @@ using socket_t = SOCKET;
+ #else // not _WIN32
+ 
+ #include <arpa/inet.h>
+-#if !defined(_AIX) && !defined(__MVS__)
++// baske: newlib/libnx has no <ifaddrs.h>. Left out just as AIX and MVS already are here,
++// and Android further down in USE_IF2IP.
++#if !defined(_AIX) && !defined(__MVS__) && !defined(__SWITCH__)
+ #include <ifaddrs.h>
+ #endif
+ #ifdef __MVS__
+@@ -193,7 +195,11 @@ using socket_t = SOCKET;
+ #endif
+ #include <csignal>
+ #include <pthread.h>
++// baske: newlib/libnx has no <sys/mman.h>. The mmap class below has a Switch variant that
++// reads the whole file into memory instead of mapping it (see mmap::open/close).
++#ifndef __SWITCH__
+ #include <sys/mman.h>
++#endif
+ #include <sys/select.h>
+ #include <sys/socket.h>
+ #include <sys/un.h>
+@@ -2604,7 +2610,34 @@ inline bool mmap::open(const char *path) {
+   }
+   size_ = static_cast<size_t>(sb.st_size);
+ 
++#if defined(__SWITCH__)
++  // baske: with no mmap, the whole file is read into memory instead. The class stays
++  // functionally the same (data()/size()/is_open() behave as before); it only costs the
++  // copy of the bytes. Only the static file server uses this, which Onoke does not.
++  if (size_ > 0) {
++    auto *buf = static_cast<char *>(std::malloc(size_));
++    if (buf == nullptr) {
++      close();
++      return false;
++    }
++    size_t done = 0;
++    while (done < size_) {
++      auto n = ::read(fd_, buf + done, size_ - done);
++      if (n <= 0) { break; }
++      done += static_cast<size_t>(n);
++    }
++    if (done != size_) {
++      std::free(buf);
++      close();
++      return false;
++    }
++    addr_ = buf;
++  }
++  ::close(fd_);
++  fd_ = -1;
++#else
+   addr_ = ::mmap(NULL, size_, PROT_READ, MAP_PRIVATE, fd_, 0);
++#endif
+ #endif
+ 
+   if (addr_ == nullptr) {
+@@ -2637,6 +2670,16 @@ inline void mmap::close() {
+     ::CloseHandle(hFile_);
+     hFile_ = INVALID_HANDLE_VALUE;
+   }
++#elif defined(__SWITCH__)
++  if (addr_ != nullptr) {   // baske: malloc()'d in open(), see above
++    std::free(addr_);
++    addr_ = nullptr;
++  }
++
++  if (fd_ != -1) {
++    ::close(fd_);
++    fd_ = -1;
++  }
+ #else
+   if (addr_ != nullptr) {
+     munmap(addr_, size_);
+@@ -3119,7 +3162,9 @@ inline bool bind_ip_address(socket_t sock, const std::string &host) {
+   return ret;
+ }
+ 
+-#if !defined _WIN32 && !defined ANDROID && !defined _AIX && !defined __MVS__
++// baske: if2ip() binds a socket to an interface BY NAME, which the console has no use for
++// (there is only one), and it is built on getifaddrs(), which does not exist here either.
++#if !defined _WIN32 && !defined ANDROID && !defined _AIX && !defined __MVS__ && !defined __SWITCH__
+ #define USE_IF2IP
+ #endif
+ 
+diff --git a/externals/switch-compat/include/dlfcn.h b/externals/switch-compat/include/dlfcn.h
+new file mode 100644
+index 0000000..cd452c7
+--- /dev/null
++++ b/externals/switch-compat/include/dlfcn.h
+@@ -0,0 +1,47 @@
++/* Onoke, for the Switch build: there is no dynamic linker on Horizon and newlib carries no
++ * <dlfcn.h> at all. This exists only so code written against it still COMPILES; every call
++ * here is meant to fail, not to work.
++ *
++ * The one thing in this tree that includes this header is glad's own open_gl()/close_gl(),
++ * the machinery behind the zero-argument gladLoadGL() -- "find the system's GL library and
++ * dlsym every function out of it". Onoke never calls that: the libretro frontend hands the
++ * core a proc-address callback and citra_libretro.cpp loads GL through
++ * gladLoadGLLoader()/gladLoadGLES2Loader() instead (see src/citra_libretro/citra_libretro.cpp),
++ * exactly like every other core in this project resolves GL through glsym rather than a real
++ * dlopen. dlopen() failing here is therefore never reached, not a silent bug waiting to
++ * happen -- if it ever DID get called, failing loudly (returning NULL) is the right answer
++ * anyway, since there is nothing it could have opened. */
++#pragma once
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define RTLD_NOW    0x0002
++#define RTLD_GLOBAL 0x0100
++#define RTLD_LOCAL  0x0000
++
++static inline void* dlopen(const char* filename, int flag) {
++    (void)filename;
++    (void)flag;
++    return 0;
++}
++
++static inline void* dlsym(void* handle, const char* symbol) {
++    (void)handle;
++    (void)symbol;
++    return 0;
++}
++
++static inline int dlclose(void* handle) {
++    (void)handle;
++    return 0;
++}
++
++static inline char* dlerror(void) {
++    return (char*)"dlopen is not available on the Switch";
++}
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/externals/switch-compat/include/sys/termios.h b/externals/switch-compat/include/sys/termios.h
+new file mode 100644
+index 0000000..0726dce
+--- /dev/null
++++ b/externals/switch-compat/include/sys/termios.h
+@@ -0,0 +1,51 @@
++/* Onoke, for the Switch build: newlib's own <termios.h> does `#include <sys/termios.h>`,
++ * which does not exist -- Horizon has no terminal to control. The only thing in this tree
++ * that needs it is libressl's ui/ui_openssl.c, disabling echo on a tty while reading a
++ * passphrase interactively. There is never a tty here (no console has one), so
++ * tcgetattr()/tcsetattr() are stubs that fail cleanly: ui_openssl.c's own `is_a_tty` check
++ * already gates every real use of tty_new/tty_orig behind tcgetattr() having succeeded, so
++ * failing it just means the echo-disabling code never runs, not that anything crashes.
++ */
++#pragma once
++
++#include <sys/types.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef unsigned int tcflag_t;
++typedef unsigned char cc_t;
++typedef unsigned int speed_t;
++
++#define NCCS 32
++
++struct termios {
++    tcflag_t c_iflag;
++    tcflag_t c_oflag;
++    tcflag_t c_cflag;
++    tcflag_t c_lflag;
++    cc_t     c_cc[NCCS];
++    speed_t  c_ispeed;
++    speed_t  c_ospeed;
++};
++
++#define ECHO    0x00000008
++#define TCSANOW 0
++
++static inline int tcgetattr(int fd, struct termios* t) {
++    (void)fd;
++    (void)t;
++    return -1;
++}
++
++static inline int tcsetattr(int fd, int actions, const struct termios* t) {
++    (void)fd;
++    (void)actions;
++    (void)t;
++    return -1;
++}
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/externals/switch-compat/include/sys/un.h b/externals/switch-compat/include/sys/un.h
+new file mode 100644
+index 0000000..0528eeb
+--- /dev/null
++++ b/externals/switch-compat/include/sys/un.h
+@@ -0,0 +1,23 @@
++/* Onoke, for the Switch build: newlib/libnx has no <sys/un.h> -- Horizon has no Unix
++ * domain sockets. httplib.h references `struct sockaddr_un` and `AF_UNIX` (the latter IS
++ * already defined, by libnx's own <sys/socket.h>) in its client connector, behind an
++ * `if (hints.ai_family == AF_UNIX)` that this codebase's own callers never take: the 3DS's
++ * HTTP service always connects over real TCP/IP. This only needs to exist so that branch
++ * still COMPILES; nothing here has to actually work.
++ */
++#pragma once
++
++#include <sys/socket.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct sockaddr_un {
++    sa_family_t sun_family;
++    char        sun_path[108];
++};
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/externals/switch-compat/src/arc4random_switch.c b/externals/switch-compat/src/arc4random_switch.c
+new file mode 100644
+index 0000000..de1da0c
+--- /dev/null
++++ b/externals/switch-compat/src/arc4random_switch.c
+@@ -0,0 +1,42 @@
++/* Onoke, for the Switch build: libressl's own compat/arc4random.c refuses to build here --
++ * its arc4random.h stops with "#error No arc4random hooks defined for this platform" and
++ * wants _ARC4_LOCK/_ARC4_UNLOCK plus _getentropy_fail, none of which newlib provides.
++ * Rather than invent those hooks for a userspace PRNG that then needs its own seeding and
++ * reseed-after-fork story, these three are implemented directly against libnx's
++ * randomGet() -- a real hardware RNG (Horizon's own CSRNG), not something that needs a
++ * seed to begin with. See externals/libressl/crypto/CMakeLists.txt for where this is
++ * swapped in instead of libressl's own compat/arc4random*.c.
++ *
++ * randomGet() is declared by hand instead of #include <switch.h>, same reason as
++ * elsewhere in this tree: that header's macros collide with code that does not expect
++ * them (see oaknut's code_block.hpp).
++ */
++#include <stdint.h>
++#include <stddef.h>
++
++extern void randomGet(void* buf, size_t len);
++
++uint32_t arc4random(void) {
++    uint32_t v;
++    randomGet(&v, sizeof(v));
++    return v;
++}
++
++void arc4random_buf(void* buf, size_t nbytes) {
++    randomGet(buf, nbytes);
++}
++
++/* Standard rejection-sampling algorithm (same one OpenBSD's own arc4random_uniform uses):
++ * drawing straight from arc4random() and reducing mod upper_bound would bias the low
++ * values whenever upper_bound does not evenly divide 2^32. Discarding draws that fall in
++ * the leftover top sliver removes that bias. */
++uint32_t arc4random_uniform(uint32_t upper_bound) {
++    if (upper_bound < 2) return 0;
++
++    const uint32_t min = (uint32_t)(-upper_bound) % upper_bound;   /* 2^32 mod upper_bound */
++    uint32_t r;
++    do {
++        r = arc4random();
++    } while (r < min);
++    return r % upper_bound;
++}
+diff --git a/externals/switch-compat/src/posix_switch.cpp b/externals/switch-compat/src/posix_switch.cpp
+new file mode 100644
+index 0000000..becddc3
+--- /dev/null
++++ b/externals/switch-compat/src/posix_switch.cpp
+@@ -0,0 +1,66 @@
++/* Onoke, for the Switch build: a handful of POSIX functions newlib DECLARES (they compile
++ * fine wherever they are called) but does not actually LINK an implementation of. Each one
++ * here is a minimal, honest stand-in for what Horizon cannot really provide -- not a
++ * feature reimplemented, just enough for the callers (deep in libressl/Azahar's own code,
++ * never something Onoke's own code calls directly) to link and behave sanely.
++ *
++ * .cpp and not .c: citra_libretro_common's compile options include a C++-only warning flag
++ * (-Wno-interference-size), which cc1 rejects outright when compiling a .c file under
++ * -Werror. The extern "C" blocks below are what keep the symbols unmangled either way.
++ */
++#include <pwd.h>
++#include <signal.h>
++#include <stdio.h>
++#include <unistd.h>
++
++extern "C" {
++
++/* getuid()/getpwuid(): there is no multi-user concept on a console. Used by
++ * src/common/file_util.cpp ONLY as a fallback for $HOME when that variable is unset, which
++ * never happens on this build (main.cpp never sets or needs $HOME at all) -- this exists so
++ * the call links, not because the value it returns is ever read. */
++uid_t getuid(void) {
++    return 0;
++}
++
++struct passwd* getpwuid(uid_t uid) {
++    static struct passwd pass;
++    (void)uid;
++    pass.pw_name    = (char*)"onoke";
++    pass.pw_passwd  = (char*)"";
++    pass.pw_uid     = 0;
++    pass.pw_gid     = 0;
++    pass.pw_comment = (char*)"";
++    pass.pw_gecos   = (char*)"";
++    pass.pw_dir     = (char*)"sdmc:/switch/onoke";
++    pass.pw_shell   = (char*)"";
++    return &pass;
++}
++
++/* flockfile()/funlockfile(): per-FILE* locking for interleaved multi-threaded stdio access.
++ * newlib's own stdio is not reentrant-locked the same way glibc's is, and nothing in this
++ * codebase does the kind of cross-thread interleaved writes to the SAME FILE* that these
++ * exist to protect -- each caller already serializes its own file access. No-ops. */
++void flockfile(FILE* file) {
++    (void)file;
++}
++
++void funlockfile(FILE* file) {
++    (void)file;
++}
++
++/* sigprocmask(): Horizon has no POSIX signals to mask. Callers in this codebase (libressl's
++ * entropy-gathering fallbacks for platforms with no getentropy, none of which run here; see
++ * externals/libressl/crypto/CMakeLists.txt) already treat a nonzero return as "could not
++ * change the mask" and fall back accordingly, so reporting success while changing nothing
++ * is the honest answer -- there is no mask to fail to change. */
++int sigprocmask(int how, const sigset_t* set, sigset_t* oldset) {
++    (void)how;
++    (void)set;
++    if (oldset) {
++        sigemptyset(oldset);
++    }
++    return 0;
++}
++
++}   // extern "C"
+diff --git a/src/citra_libretro/CMakeLists.txt b/src/citra_libretro/CMakeLists.txt
+index e28f994..c2732d8 100644
+--- a/src/citra_libretro/CMakeLists.txt
++++ b/src/citra_libretro/CMakeLists.txt
+@@ -13,7 +13,9 @@ add_library(citra_libretro_common OBJECT
+         environment.cpp
+         environment.h
+         core_settings.cpp
+-        core_settings.h)
++        core_settings.h
++        $<$<STREQUAL:${CMAKE_SYSTEM_NAME},NintendoSwitch>:
++            ${CMAKE_SOURCE_DIR}/externals/switch-compat/src/posix_switch.cpp>)
+ 
+ target_compile_definitions(citra_libretro_common PRIVATE HAVE_LIBRETRO)
+ target_link_libraries(citra_libretro_common PRIVATE citra_common citra_core video_core libretro tsl::robin_map)
+diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+index 8a65f9d..a0372a5 100644
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -56,7 +56,23 @@
+ 
+ class CitraLibRetro {
+ public:
+-    CitraLibRetro() : log_filter(Common::Log::Level::Debug) {}
++    // baske: upstream had this at Level::Debug -- the noisiest setting there is, logging
++    // every single line down to Trace-adjacent detail. Service.SRV and Service.APT are
++    // polled continuously as part of ordinary 3DS OS behavior (checking service handles,
++    // applet utility calls), dozens of times per SECOND, and each one gets logged as a
++    // "(STUBBED)" reminder for whoever implements that service -- not because anything is
++    // actually wrong. At Debug they flooded a PC console window unreadable; on a real
++    // console, where every LOG_* call this project's own crash-log discipline relies on
++    // still has to format the message and write it (to core.log, or over nxlink), that
++    // volume costs real time on every single frame, not just screen space.
++    //
++    // Info is the library's own sane default (Common::Log::Filter's constructor); only
++    // these two known-chatty classes are pushed to Error specifically, rather than
++    // lowering the global level further and risking losing something useful elsewhere.
++    CitraLibRetro() : log_filter(Common::Log::Level::Info) {
++        log_filter.SetClassLevel(Common::Log::Class::Service_SRV, Common::Log::Level::Error);
++        log_filter.SetClassLevel(Common::Log::Class::Service_APT, Common::Log::Level::Error);
++    }
+ 
+     Common::Log::Filter log_filter;
+     std::unique_ptr<EmuWindow_LibRetro> emu_window;
+diff --git a/src/common/aarch64/cpu_detect.cpp b/src/common/aarch64/cpu_detect.cpp
+index e98fc32..00509c0 100644
+--- a/src/common/aarch64/cpu_detect.cpp
++++ b/src/common/aarch64/cpu_detect.cpp
+@@ -15,10 +15,14 @@
+ #include <sys/sysctl.h>
+ // clang-format on
+ #elif !defined(_WIN32)
+-#ifndef __FreeBSD__
++// baske: <asm/hwcap.h>, <sys/auxv.h> and getauxval() are Linux's; newlib/libnx has none of
++// them. See Detect()'s __SWITCH__ branch below: the console's CPU is known and fixed.
++#if !defined(__FreeBSD__) && !defined(__SWITCH__)
+ #include <asm/hwcap.h>
+ #endif // __FreeBSD__
++#ifndef __SWITCH__
+ #include <sys/auxv.h>
++#endif
+ #include <unistd.h>
+ #endif // __APPLE__
+ 
+@@ -88,6 +92,17 @@ static CPUCaps Detect() {
+     caps.crc32 = true;
+     caps.sha1 = true;
+     caps.sha2 = true;
++#elif defined(__SWITCH__)
++    // baske: the Switch is always a Tegra X1 with a Cortex-A57 (ARMv8-A), so there is
++    // nothing to detect: it has every one of these. The path below uses
++    // getauxval(AT_HWCAP), which is Linux's and libnx does not expose.
++    caps.cpu_string = "Cortex-A57";
++    caps.fp = true;
++    caps.asimd = true;
++    caps.aes = true;
++    caps.crc32 = true;
++    caps.sha1 = true;
++    caps.sha2 = true;
+ #else
+     caps.cpu_string = GetCPUString();
+ 
+diff --git a/src/common/dynamic_library/dynamic_library.cpp b/src/common/dynamic_library/dynamic_library.cpp
+index ba9d327..ce5a8fa 100644
+--- a/src/common/dynamic_library/dynamic_library.cpp
++++ b/src/common/dynamic_library/dynamic_library.cpp
+@@ -3,9 +3,13 @@
+ // Refer to the license.txt file included.
+ 
+ #include <fmt/format.h>
++// baske: on the Switch there is NO dynamic linker and newlib has no <dlfcn.h>. This class
++// is only used by the optional codec loaders and the non-libretro frontends -- none of
++// which is part of this core -- so it is enough for Load() to fail cleanly, same as any
++// platform where a given codec's shared library just is not installed.
+ #if defined(_WIN32)
+ #include <windows.h>
+-#else
++#elif !defined(__SWITCH__)
+ #include <dlfcn.h>
+ #endif
+ #include "dynamic_library.h"
+@@ -25,7 +29,7 @@ DynamicLibrary::~DynamicLibrary() {
+     if (handle) {
+ #if defined(_WIN32)
+         FreeLibrary(reinterpret_cast<HMODULE>(handle));
+-#else
++#elif !defined(__SWITCH__)
+         dlclose(handle);
+ #endif // defined(_WIN32)
+         handle = nullptr;
+@@ -47,6 +51,11 @@ bool DynamicLibrary::Load(std::string_view filename) {
+         load_error = message;
+         return false;
+     }
++#elif defined(__SWITCH__)
++    // baske: with no dynamic linker there is nothing to load.
++    handle = nullptr;
++    load_error = "dynamic loading is not available on the Switch";
++    return false;
+ #else
+     handle = dlopen(filename.data(), RTLD_LAZY);
+     if (!handle) {
+@@ -60,6 +69,8 @@ bool DynamicLibrary::Load(std::string_view filename) {
+ void* DynamicLibrary::GetRawSymbol(std::string_view name) const {
+ #if defined(_WIN32)
+     return reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(handle), name.data()));
++#elif defined(__SWITCH__)
++    return nullptr;   // baske: there is never a handle, see Load()
+ #else
+     return dlsym(handle, name.data());
+ #endif // defined(_WIN32)
+diff --git a/src/common/error.cpp b/src/common/error.cpp
+index b6ed9e4..82e06b5 100644
+--- a/src/common/error.cpp
++++ b/src/common/error.cpp
+@@ -34,7 +34,16 @@ std::string NativeErrorToString(int e) {
+     return ret;
+ #else
+     char err_str[255];
+-#if defined(__GLIBC__) && (_GNU_SOURCE || (_POSIX_C_SOURCE < 200112L && _XOPEN_SOURCE < 600)) ||   \
++    // baske: this condition picks the variant by asking __GLIBC__, which newlib never
++    // defines -- so on the Switch it always fell to the XSI branch below regardless of
++    // _GNU_SOURCE. That branch's assumption (strerror_r returns int) stopped holding the
++    // moment _GNU_SOURCE got defined project-wide (see ../../CMakeLists.txt's
++    // NintendoSwitch branch, needed for libressl's asprintf): newlib's OWN variant
++    // selection goes by that macro, not by __GLIBC__, and with it defined newlib gives the
++    // GNU one (returns char*). Same fix shape as melonDS's dolphin/CommonFuncs.cpp for the
++    // identical gap.
++#if (defined(__GLIBC__) || defined(__SWITCH__)) &&                                                 \
++        (_GNU_SOURCE || (_POSIX_C_SOURCE < 200112L && _XOPEN_SOURCE < 600)) ||                     \
+     (defined(ANDROID) && !defined(HAVE_LIBRETRO))
+     // Thread safe (GNU-specific)
+     const char* str = strerror_r(e, err_str, sizeof(err_str));
+diff --git a/src/common/thread.cpp b/src/common/thread.cpp
+index 68004a6..4a3327c 100644
+--- a/src/common/thread.cpp
++++ b/src/common/thread.cpp
+@@ -58,6 +58,16 @@ void SetCurrentThreadPriority(ThreadPriority new_priority) {
+     SetThreadPriority(handle, windows_priority);
+ }
+ 
++#elif defined(__SWITCH__)
++
++// baske: libnx's pthreads layer does not implement sched_get_priority_max/min nor
++// pthread_setschedparam -- thread priority on Horizon works through svcSetThreadPriority
++// instead. This is an optimisation left undone, not a correctness gap: without it threads
++// just run at the default priority, same as every other core in this project already does.
++void SetCurrentThreadPriority(ThreadPriority new_priority) {
++    (void)new_priority;
++}
++
+ #else
+ 
+ void SetCurrentThreadPriority(ThreadPriority new_priority) {
+@@ -92,7 +102,10 @@ void SetCurrentThreadName(const char* name) {
+ // MinGW with the POSIX threading model does not support pthread_setname_np
+ #if !defined(_WIN32) || defined(_MSC_VER)
+ void SetCurrentThreadName(const char* name) {
+-#ifdef __APPLE__
++#ifdef __SWITCH__
++    // baske: libnx does not bring pthread_setname_np. The name is only for a debugger.
++    (void)name;
++#elif defined(__APPLE__)
+     pthread_setname_np(name);
+ #elif defined(__Bitrig__) || defined(__DragonFly__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+     pthread_set_name_np(pthread_self(), name);
+diff --git a/src/core/arm/dynarmic/arm_dynarmic.cpp b/src/core/arm/dynarmic/arm_dynarmic.cpp
+index 7453326..1cc54cd 100644
+--- a/src/core/arm/dynarmic/arm_dynarmic.cpp
++++ b/src/core/arm/dynarmic/arm_dynarmic.cpp
+@@ -363,6 +363,18 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
+     if (current_page_table) {
+         config.page_table = &current_page_table->GetPointerArray();
+     }
++#ifdef __SWITCH__
++    // baske: dynarmic's default is 128 MiB of code cache PER JIT, and one gets made per
++    // page table (per emulated process) on top of one per ARM11 core -- half a gigabyte of
++    // heap this console does not have, plus as much again of code region for the
++    // executable alias. Worse than the memory: on Horizon no page is writable and
++    // executable at once, so oaknut::CodeBlock flips the WHOLE block's permission with
++    // svcSetProcessMemoryPermission before and after emitting each basic block (see
++    // code_block.hpp) -- a cost proportional to size, 32768 pages every time at the
++    // default. 32 MiB is plenty for the 3DS: dynarmic only flushes the cache when less
++    // than 1 MiB is left in it.
++    config.code_cache_size = 32 * 1024 * 1024;
++#endif
+     config.coprocessors[15] = std::make_shared<DynarmicCP15>(cp15_state);
+     config.define_unpredictable_behaviour = true;
+ 
+diff --git a/src/core/core.cpp b/src/core/core.cpp
+index bd148e4..aa12058 100644
+--- a/src/core/core.cpp
++++ b/src/core/core.cpp
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the license.txt file included.
+ 
++#include <cstdio>
+ #include <stdexcept>
+ #include <utility>
+ #include <boost/serialization/array.hpp>
+@@ -243,7 +244,10 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
+             PrepareReschedule();
+         } else {
+             if (tight_loop) {
++                printf("[baske] RunLoop: a punto de llamar a Run() (catch-up), core=%u ptr=%p\n",
++                       current_core_to_execute->GetID(), (void*)current_core_to_execute);
+                 current_core_to_execute->Run();
++                printf("[baske] RunLoop: Run() (catch-up) volvio OK\n");
+             } else {
+                 current_core_to_execute->Step();
+             }
+@@ -279,7 +283,10 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
+                 // In the rare case the break flag is set (due to exception thrown)
+                 // there is probably no need to adjust the timer accordingly.
+                 if (tight_loop) {
++                    printf("[baske] RunLoop: a punto de llamar a Run() (normal), core=%u ptr=%p\n",
++                           cpu_core->GetID(), (void*)cpu_core.get());
+                     cpu_core->Run();
++                    printf("[baske] RunLoop: Run() (normal) volvio OK\n");
+                 } else {
+                     cpu_core->Step();
+                 }
+diff --git a/src/core/hle/service/soc/soc_u.cpp b/src/core/hle/service/soc/soc_u.cpp
+index f694b56..3d91082 100644
+--- a/src/core/hle/service/soc/soc_u.cpp
++++ b/src/core/hle/service/soc/soc_u.cpp
+@@ -38,7 +38,11 @@
+ #include <cerrno>
+ #include <arpa/inet.h>
+ #include <fcntl.h>
++// baske: newlib/libnx has no <ifaddrs.h>. See the __SWITCH__ addition further down, in
++// GetDefaultInterfaceInfo().
++#ifndef __SWITCH__
+ #include <ifaddrs.h>
++#endif
+ #include <netdb.h>
+ #include <netinet/in.h>
+ #include <netinet/tcp.h>
+@@ -2334,9 +2338,14 @@ std::optional<SOC_U::InterfaceInfo> SOC_U::GetDefaultInterfaceInfo() {
+             break;
+         }
+     }
+-#elif !(defined(ANDROID) && defined(HAVE_LIBRETRO))
++#elif !(defined(ANDROID) && defined(HAVE_LIBRETRO)) && !defined(__SWITCH__)
+     // Libretro Android builds target API 21, but getifaddrs() requires API 24+.
+     // Standalone Android (minSdk 29) and other platforms have getifaddrs().
++    // baske: newlib/libnx has no <ifaddrs.h> and no getifaddrs() either -- same as the
++    // Android-libretro case just above, this falls through with interface_found left
++    // false, so the function returns std::nullopt for the same reason. What is lost is
++    // telling the emulated 3DS its LAN IP/mask/broadcast, which only local multiplayer and
++    // download-play use.
+     struct ifaddrs* ifaddr;
+     struct ifaddrs* ifa;
+     if (getifaddrs(&ifaddr) == -1) {
+diff --git a/src/network/artic_base/artic_base_client.cpp b/src/network/artic_base/artic_base_client.cpp
+index f624944..eb5be60 100644
+--- a/src/network/artic_base/artic_base_client.cpp
++++ b/src/network/artic_base/artic_base_client.cpp
+@@ -19,7 +19,11 @@
+ #include <cerrno>
+ #include <arpa/inet.h>
+ #include <fcntl.h>
++// baske: newlib/libnx has no <ifaddrs.h>, and nothing in this file actually uses it --
++// same gap already documented for soc_u.cpp and httplib.h in this project.
++#ifndef __SWITCH__
+ #include <ifaddrs.h>
++#endif
+ #include <netdb.h>
+ #include <netinet/in.h>
+ #include <netinet/tcp.h>

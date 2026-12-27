@@ -1,0 +1,188 @@
+diff --git a/Makefile b/Makefile
+index a4416cd..ff0262a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -543,7 +543,7 @@ else ifeq ($(platform), emscripten)
+ 	TARGET := $(TARGET_NAME)_libretro_$(platform).bc
+ 	HAVE_RZLIB := 1
+ 	STATIC_LINKING := 1
+-	PLATCFLAGS += -D__EMSCRIPTEN__
++	PLATCFLAGS += -D__EMSCRIPTEN__ -include $(CORE_DIR)/mame2003/onoke_net.h
+ 
+ # Windows MSVC 2003 Xbox 1
+ else ifeq ($(platform), xbox1_msvc2003)
+diff --git a/Makefile.common b/Makefile.common
+index f0174ba..087c976 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -27,6 +27,7 @@ COREDEFINES += -D__LIBRETRO__ -DPI=3.1415927 -DM_PI=3.1415927
+ 
+ SOURCES_C := \
+ 	$(CORE_DIR)/mame2003/mame2003.c \
++	$(CORE_DIR)/mame2003/onoke_net.c \
+ 	$(CORE_DIR)/mame2003/core_options.c \
+ 	$(CORE_DIR)/mame2003/video.c
+ 
+diff --git a/src/bootstrap.c b/src/bootstrap.c
+index f53cfdb..bb78bb7 100644
+--- a/src/bootstrap.c
++++ b/src/bootstrap.c
+@@ -92569,3 +92569,30 @@ const struct bin2cFILE zookeep_bootstrap = {
+     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+   }
+ };
++
++/* Mortal Kombat 3 (rev 2.1): its settings after the first reset. Without them it stops at "errors detected". */
++const struct bin2cFILE mk3_bootstrap = {
++    49152,
++  {
++    [20]=255, [22]=255, [32]=255, [34]=255, [44]=255, [46]=255, [56]=255, [58]=255, [68]=255, [70]=255, [80]=255, [82]=255,
++    [92]=255, [94]=255, [104]=255, [106]=255, [116]=255, [118]=255, [128]=255, [130]=255, [140]=255, [142]=255, [152]=255, [154]=255,
++    [164]=255, [166]=255, [176]=255, [178]=255, [188]=255, [190]=255, [200]=255, [202]=255, [212]=255, [214]=255, [224]=255, [226]=255,
++    [236]=255, [238]=255, [248]=255, [250]=255, [260]=255, [262]=255, [272]=255, [274]=255, [284]=255, [286]=255, [296]=255, [298]=255,
++    [308]=255, [310]=255, [320]=255, [322]=255, [332]=255, [334]=255, [344]=255, [346]=255, [356]=255, [358]=255, [368]=255, [370]=255,
++    [380]=255, [382]=255, [392]=255, [394]=255, [404]=255, [406]=255, [416]=255, [418]=255, [428]=255, [430]=255, [440]=255, [442]=255,
++    [452]=255, [454]=255, [464]=255, [466]=255, [476]=255, [478]=255, [486]=1, [488]=255, [490]=254, [500]=255, [502]=255, [512]=255,
++    [514]=255, [524]=255, [526]=255, [536]=255, [538]=255, [548]=255, [550]=255, [560]=255, [562]=255, [572]=255, [574]=255, [584]=255,
++    [586]=255, [596]=255, [598]=255, [608]=255, [610]=255, [620]=255, [622]=255, [632]=255, [634]=255, [644]=255, [646]=255, [656]=255,
++    [658]=255, [668]=255, [670]=255, [680]=255, [682]=255, [692]=255, [694]=255, [704]=255, [706]=255, [716]=255, [718]=255, [728]=255,
++    [730]=255, [740]=255, [742]=255, [752]=255, [754]=255, [764]=255, [766]=255, [776]=255, [778]=255, [788]=255, [790]=255, [800]=255,
++    [802]=255, [812]=255, [814]=255, [824]=255, [826]=255, [834]=10, [836]=255, [838]=245, [846]=10, [848]=255, [850]=245, [866]=255,
++    [4110]=1, [4118]=1, [4134]=1, [4150]=1, [4174]=4, [4182]=1, [4190]=2, [4198]=2, [4206]=3, [4214]=3, [4222]=100, [4238]=30,
++    [4254]=1, [4270]=1, [4294]=4, [4310]=1, [4326]=1, [4448]=255, [4450]=98, [4452]=82, [4454]=69, [4456]=86, [4458]=73, [4460]=83,
++    [4462]=73, [4464]=79, [4466]=78, [4468]=32, [4470]=50, [4472]=46, [4474]=49, [6144]=12, [6146]=10, [6148]=243, [6150]=10, [6162]=22,
++    [6164]=22, [6166]=5, [6168]=9, [6180]=13, [6182]=7, [6184]=11, [6186]=9, [6198]=12, [6200]=10, [6202]=242, [6204]=7, [6216]=12,
++    [6218]=10, [6220]=241, [6222]=7, [6234]=12, [6236]=10, [6238]=240, [6240]=7, [6252]=9, [6256]=12, [6258]=6, [6270]=2, [6274]=17,
++    [6276]=6, [6288]=13, [6292]=6, [6294]=5, [6306]=1, [6308]=1, [6310]=3, [6312]=5, [6324]=22, [6326]=8, [6328]=19, [6330]=5,
++    [6342]=7, [6344]=14, [6346]=20, [6348]=4, [6360]=19, [6362]=19, [6364]=19, [6366]=4, [6378]=17, [6380]=24, [6382]=20, [6384]=4,
++    [6396]=19, [6398]=22, [6400]=6, [6402]=3, [6414]=8, [6416]=6,
++  }
++};
+diff --git a/src/bootstrap.h b/src/bootstrap.h
+index fa94eec..381527e 100644
+--- a/src/bootstrap.h
++++ b/src/bootstrap.h
+@@ -88,6 +88,7 @@ extern const struct bin2cFILE trog_bootstrap;
+ extern const struct bin2cFILE trog3_bootstrap;
+ extern const struct bin2cFILE trogp_bootstrap;
+ extern const struct bin2cFILE trogpa6_bootstrap;
++extern const struct bin2cFILE mk3_bootstrap;
+ extern const struct bin2cFILE umk3_bootstrap;
+ extern const struct bin2cFILE umk3p_bootstrap;
+ extern const struct bin2cFILE umk3r11_bootstrap;
+diff --git a/src/cheat.c b/src/cheat.c
+index 8dbff8c..380177d 100644
+--- a/src/cheat.c
++++ b/src/cheat.c
+@@ -379,6 +379,11 @@ is selected
+ #include <streams/interface_stream.h>
+ #include <file/file_path.h>
+ 
++#ifdef __EMSCRIPTEN__
++/* The RetroArch it is linked with is older than this function: the cheat cache just counts as fresh. */
++#define path_get_mtime(path, mtime) ((void)(path), *(mtime) = 0, 0)
++#endif
++
+ 
+ #define CHEAT_DATABASE_RZIP_FILENAME  "cheat.rzip"
+ #define CHEAT_DATABASE_FILENAME       "cheat.dat"
+diff --git a/src/drivers/midwunit.c b/src/drivers/midwunit.c
+index df0712a..a34a452 100644
+--- a/src/drivers/midwunit.c
++++ b/src/drivers/midwunit.c
+@@ -1135,7 +1135,7 @@ ROM_END
+  *
+  *************************************/
+ 
+-GAME ( 1994, mk3,     0,         wunit, mk3,     mk3,     ROT0, "Midway", "Mortal Kombat 3 (rev 2.1)" )
++GAMEC( 1994, mk3,     0,         wunit, mk3,     mk3,     ROT0, "Midway", "Mortal Kombat 3 (rev 2.1)", &generic_ctrl, &mk3_bootstrap )
+ GAME ( 1994, mk3r20,  mk3,       wunit, mk3,     mk3r20,  ROT0, "Midway", "Mortal Kombat 3 (rev 2.0)" )
+ GAME ( 1994, mk3r10,  mk3,       wunit, mk3,     mk3r10,  ROT0, "Midway", "Mortal Kombat 3 (rev 1.0)" )
+ GAMEC( 1994, umk3,    mk3,       wunit, mk3,     umk3,    ROT0, "Midway", "Ultimate Mortal Kombat 3 (rev 1.2)", &mk3_ctrl, &umk3_bootstrap )
+diff --git a/src/fileio.c b/src/fileio.c
+index 88108f7..c8e9334 100644
+--- a/src/fileio.c
++++ b/src/fileio.c
+@@ -68,8 +68,12 @@ static int checksum_file(int pathtype, int pathindex, const char *file, UINT8 **
+ 	mame_fopen
+ ***************************************************************************/
+ 
++extern int onoke_net_no_files(void);
++
+ mame_file *mame_fopen(const char *gamename, const char *filename, int filetype, int openforwrite)
+ {
++	if ((filetype == FILETYPE_NVRAM || filetype == FILETYPE_HIGHSCORE || filetype == FILETYPE_CONFIG || filetype == FILETYPE_MEMCARD || filetype == FILETYPE_IMAGE_DIFF) && onoke_net_no_files())
++		return NULL;
+ 	/* first verify that we aren't trying to open read-only types as writeables */
+ 	switch (filetype)
+ 	{
+@@ -1213,6 +1217,19 @@ mame_file *spawn_bootstrap_nvram(unsigned char const *bootstrap_nvram, unsigned
+ {
+   mame_file *nvram_file = NULL;
+ 
++	if (onoke_net_no_files())
++	{
++		mame_file *made = calloc(1, sizeof(*made));
++		if (!made || !(made->data = malloc(nvram_length))) { free(made); return NULL; }
++		memcpy(made->data, bootstrap_nvram, nvram_length);
++		made->length = nvram_length;
++		made->type = RAM_FILE;
++#ifdef DEBUG_COOKIE
++		made->debug_cookie = DEBUG_COOKIE;
++#endif
++		return made;
++	}
++
+   log_cb(RETRO_LOG_INFO, LOGPRE "Generating bootstrap nvram for %s\n", options.romset_filename_noext);
+ 
+   nvram_file = mame_fopen(options.romset_filename_noext, 0, FILETYPE_NVRAM, 1);
+diff --git a/src/mame2003/mame2003.c b/src/mame2003/mame2003.c
+index 325e3ba..9e9fa58 100644
+--- a/src/mame2003/mame2003.c
++++ b/src/mame2003/mame2003.c
+@@ -53,9 +53,9 @@ static struct retro_message                frontend_message;
+ struct retro_perf_callback                 perf_cb;
+ retro_environment_t                        environ_cb         = NULL;
+ retro_video_refresh_t                      video_cb           = NULL;
+-static retro_input_poll_t                  poll_cb            = NULL;
+-static retro_input_state_t                 input_cb           = NULL;
+-static retro_audio_sample_batch_t          audio_batch_cb     = NULL;
++retro_input_poll_t                  poll_cb            = NULL;
++retro_input_state_t                 input_cb           = NULL;
++retro_audio_sample_batch_t          audio_batch_cb     = NULL;
+ retro_set_led_state_t                      led_state_cb       = NULL;
+ struct retro_audio_buffer_status_callback  buf_status_cb;
+ 
+@@ -241,6 +241,9 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
+ }
+ 
+ 
++extern void onoke_net_opening(const char *path);
++extern void onoke_net_plugged(unsigned port, unsigned device);
++
+ bool retro_load_game(const struct retro_game_info *game)
+ {
+   struct retro_controller_info input_subdevice_ports[MAX_PLAYER_COUNT + 1];
+@@ -256,6 +259,7 @@ bool retro_load_game(const struct retro_game_info *game)
+     log_cb(RETRO_LOG_ERROR, LOGPRE "Content path is not set. Exiting!\n");
+     return false;
+   }
++  onoke_net_opening(game->path);
+ 
+   log_cb(RETRO_LOG_INFO, LOGPRE "Full content path %s\n", game->path);
+   if(!path_is_valid(game->path))
+@@ -798,7 +802,14 @@ void retro_set_input_state(retro_input_state_t cb) { input_cb = cb; }
+ /* We are by convention passing "display" value used for mapping to core enums and player # masks to these macros.   */
+ /* (Display Index - 1) can be used for indexed data structures.                                                      */
+ 
++static void plug_in(unsigned in_port, unsigned device);
+ void retro_set_controller_port_device(unsigned in_port, unsigned device)
++{
++  onoke_net_plugged(in_port, device);
++  plug_in(in_port, device);
++}
++
++static void plug_in(unsigned in_port, unsigned device)
+ {
+   static bool run_update = false;
+ 

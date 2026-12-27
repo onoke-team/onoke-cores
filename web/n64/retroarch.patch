@@ -1,0 +1,25 @@
+diff --git a/Makefile.emulatorjs b/Makefile.emulatorjs
+index b5862b3..6fbca00 100644
+--- a/Makefile.emulatorjs
++++ b/Makefile.emulatorjs
+@@ -306,7 +306,7 @@ else ifeq ($(LIGHT_DEBUG), 1)
+    LDFLAGS += -O2 -g -s ASSERTIONS=1
+    CFLAGS += -O2 -g
+ else
+-   LDFLAGS += -O3
++   LDFLAGS += -O3 $(EXTRA_LD)
+    # WARNING: some optimizations can break some cores (ex: LTO breaks tyrquake)
+    ifeq ($(LTO), 1)
+       LDFLAGS += -flto
+diff --git a/emulatorjs/build-emulatorjs.sh b/emulatorjs/build-emulatorjs.sh
+index 3c05ecf..5e1ed2e 100755
+--- a/emulatorjs/build-emulatorjs.sh
++++ b/emulatorjs/build-emulatorjs.sh
+@@ -100,6 +100,7 @@ for f in $(ls -v *_emscripten.bc); do
+   if [[ $(containsElement $name "${largeHeap[@]}") = 1 ]]; then
+     heap_mem=536870912 # 512mb
+   fi
++  [ $name = mupen64plus_next ] && { stack_mem=4194304; heap_mem=335544320; } # the game runs on its own stack (co_create); 0.1 mb of this one is used
+   if [[ $(containsElement $name "${useOpenAL[@]}") = 1 ]]; then
+     have_al=1
+     have_rwebaudio=0

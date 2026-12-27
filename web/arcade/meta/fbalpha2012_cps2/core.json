@@ -1,0 +1,1 @@
+{"name":"fbalpha2012_cps2","extensions":["zip"],"makeoptions":{"arguments":[],"buildpath":"./","makescript":"makefile.libretro"},"options":{"defaultWebGL2":true},"save":false,"license":"src/license.txt","repo":"https://github.com/EmulatorJS/fbalpha2012_cps2"}

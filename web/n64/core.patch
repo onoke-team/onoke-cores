@@ -1,0 +1,982 @@
+diff --git a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
+index 66c8f62..ec998dd 100644
+--- a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
++++ b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
+@@ -18,6 +18,8 @@
+ #include <DisplayWindow.h>
+ #include "BlueNoiseTexture.h"
+ 
++extern "C" unsigned n64_web_read; /* see Config_mupenplus.cpp */
++extern "C" int n64_net_on; /* online, graphics never write to the console's memory: see libretro.c */
+ using namespace graphics;
+ 
+ ColorBufferToRDRAM::ColorBufferToRDRAM()
+@@ -217,6 +219,16 @@ void ColorBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress, bool _sync)
+ 		if (gDP.m_subscreen) {
+ 			copyWhiteToRDRAM(m_pCurFrameBuffer);
+ 			gDP.m_subscreen = false;
++		} else if (n64_web_read != 0 && y0 == 0 && _startAddress == m_pCurFrameBuffer->m_startAddress && (_startAddress & 3) == 0) {
++			// The whole picture, two pixels at a time and without dithering: the usual way below makes
++			// two calls for each pixel, on every frame
++			u32 * out = reinterpret_cast<u32*>(ptr_dst);
++			const u32 pairs = std::min(numPixels, width * height) >> 1;
++			for (u32 i = 0; i < pairs; ++i) {
++				const u32 a = ptr_src[i * 2], b = ptr_src[i * 2 + 1];
++				out[i] = ((a & 0xF8) << 24) | ((a & 0xF800) << 11) | ((a & 0xF80000) >> 2) | ((a >> 24) != 0 ? 0x10000 : 0)
++					| ((b & 0xF8) << 8) | ((b & 0xF800) >> 5) | ((b & 0xF80000) >> 18) | ((b >> 24) != 0 ? 1 : 0);
++			}
+ 		} else
+ 			writeToRdram<u32, u16>(ptr_src, ptr_dst, &ColorBufferToRDRAM::_RGBAtoRGBA16, dummyTester<u32>, 1, width, height, numPixels, _startAddress, m_pCurFrameBuffer->m_startAddress, m_pCurFrameBuffer->m_size);
+ 	} else if (m_pCurFrameBuffer->m_size == G_IM_SIZ_8b) {
+@@ -235,6 +247,8 @@ void ColorBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress, bool _sync)
+ 
+ void ColorBufferToRDRAM::copyToRDRAM(u32 _address, bool _sync)
+ {
++	if (n64_net_on != 0)
++		return;
+ 	if (!isMemoryWritable(RDRAM + _address, gDP.colorImage.width << gDP.colorImage.size >> 1))
+ 		return;
+ 	if (!_prepareCopy(_address))
+@@ -248,6 +262,8 @@ void ColorBufferToRDRAM::copyToRDRAM(u32 _address, bool _sync)
+ 
+ void ColorBufferToRDRAM::copyChunkToRDRAM(u32 _startAddress)
+ {
++	if (n64_net_on != 0)
++		return;
+ 	const u32 endAddress = (_startAddress & ~0xfff) + 0x1000;
+ 
+ 	if (!isMemoryWritable(RDRAM + _startAddress, endAddress - _startAddress))
+diff --git a/GLideN64/src/BufferCopy/DepthBufferToRDRAM.cpp b/GLideN64/src/BufferCopy/DepthBufferToRDRAM.cpp
+index 8cf3913..4b9fdff 100644
+--- a/GLideN64/src/BufferCopy/DepthBufferToRDRAM.cpp
++++ b/GLideN64/src/BufferCopy/DepthBufferToRDRAM.cpp
+@@ -19,6 +19,7 @@
+ #include <Graphics/PixelBuffer.h>
+ #include <DisplayWindow.h>
+ 
++extern "C" int n64_net_on; /* online, graphics never write to the console's memory: see libretro.c */
+ using namespace graphics;
+ 
+ #define DEPTH_TEX_WIDTH 640
+@@ -277,6 +278,8 @@ bool DepthBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress)
+ 
+ bool DepthBufferToRDRAM::copyToRDRAM(u32 _address)
+ {
++	if (n64_net_on != 0)
++		return true;
+ 	if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender)
+ 		return true;
+ 
+@@ -297,6 +300,8 @@ bool DepthBufferToRDRAM::copyToRDRAM(u32 _address)
+ 
+ bool DepthBufferToRDRAM::copyChunkToRDRAM(u32 _startAddress)
+ {
++	if (n64_net_on != 0)
++		return true;
+ 	if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender)
+ 		return true;
+ 
+diff --git a/GLideN64/src/BufferCopy/RDRAMtoColorBuffer.cpp b/GLideN64/src/BufferCopy/RDRAMtoColorBuffer.cpp
+index bb4fe0e..3fad909 100644
+--- a/GLideN64/src/BufferCopy/RDRAMtoColorBuffer.cpp
++++ b/GLideN64/src/BufferCopy/RDRAMtoColorBuffer.cpp
+@@ -13,6 +13,7 @@
+ #include <DisplayWindow.h>
+ #include <algorithm>
+ 
++extern "C" int n64_net_on; /* online, graphics never write to the console's memory: see libretro.c */
+ using namespace graphics;
+ 
+ RDRAMtoColorBuffer::RDRAMtoColorBuffer()
+@@ -231,7 +232,7 @@ void RDRAMtoColorBuffer::_copyFromRDRAM(u32 _height, bool _fullAlpha)
+ 	}
+ 
+ 	if (!FBInfo::fbInfo.isSupported()) {
+-		if (bUseAlpha && config.frameBufferEmulation.copyToRDRAM == Config::ctDisable) {
++		if (n64_net_on == 0 && bUseAlpha && config.frameBufferEmulation.copyToRDRAM == Config::ctDisable) {
+ 			u32 totalBytes = (width * height) << m_pCurBuffer->m_size >> 1;
+ 			if (address + totalBytes > RDRAMSize + 1)
+ 				totalBytes = RDRAMSize + 1 - address;
+diff --git a/GLideN64/src/DepthBufferRender/DepthBufferRender.cpp b/GLideN64/src/DepthBufferRender/DepthBufferRender.cpp
+index 801193a..76a148d 100644
+--- a/GLideN64/src/DepthBufferRender/DepthBufferRender.cpp
++++ b/GLideN64/src/DepthBufferRender/DepthBufferRender.cpp
+@@ -152,8 +152,11 @@ void LeftSection(void)
+ }
+ 
+ 
++extern "C" int n64_net_on; /* online, graphics never write to the console's memory: see libretro.c */
+ void Rasterize(vertexi * vtx, int vertices, int dzdx)
+ {
++	if (n64_net_on != 0)
++		return;
+ 	start_vtx = vtx;        // First vertex in array
+ 
+ 	// Search trough the vtx array to find min y, max y
+diff --git a/GLideN64/src/FrameBuffer.cpp b/GLideN64/src/FrameBuffer.cpp
+index 68cf2bf..7761711 100644
+--- a/GLideN64/src/FrameBuffer.cpp
++++ b/GLideN64/src/FrameBuffer.cpp
+@@ -28,6 +28,7 @@
+ #include <Graphics/ColorBufferReader.h>
+ #include "DisplayWindow.h"
+ 
++extern "C" int n64_net_on; /* online, graphics never write to the console's memory: see libretro.c */
+ using namespace std;
+ using namespace graphics;
+ 
+@@ -224,7 +225,7 @@ void FrameBuffer::copyRdram()
+ 	const u32 dataSize = stride * height;
+ 
+ 	// Auxiliary frame buffer
+-	if (isAuxiliary() && config.frameBufferEmulation.copyAuxToRDRAM == 0) {
++	if (n64_net_on == 0 && isAuxiliary() && config.frameBufferEmulation.copyAuxToRDRAM == 0) {
+ 		// Write small amount of data to the start of the buffer.
+ 		// This is necessary for auxilary buffers: game can restore content of RDRAM when buffer is not needed anymore
+ 		// Thus content of RDRAM on moment of buffer creation will be the same as when buffer becomes obsolete.
+@@ -1688,10 +1689,10 @@ void FrameBufferList::renderBuffer()
+ 
+ void FrameBufferList::fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry)
+ {
+-	if (m_pCurrent == nullptr)
++	if (m_pCurrent == nullptr && n64_net_on == 0) // the console's own fill: online, whatever is on screen
+ 		return;
+ 
+-	if (config.frameBufferEmulation.copyFromRDRAM !=0 && !m_pCurrent->m_isDepthBuffer)
++	if (n64_net_on == 0 && config.frameBufferEmulation.copyFromRDRAM !=0 && !m_pCurrent->m_isDepthBuffer)
+ 		// Do not write to RDRAM color buffer if copyFromRDRAM enabled.
+ 		return;
+ 
+@@ -1718,7 +1719,8 @@ void FrameBufferList::fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry)
+ 		dst += ci_width_in_dwords;
+ 	}
+ 
+-	m_pCurrent->setBufferClearParams(gDP.fillColor.color, ulx, uly, lrx, lry);
++	if (m_pCurrent != nullptr)
++		m_pCurrent->setBufferClearParams(gDP.fillColor.color, ulx, uly, lrx, lry);
+ }
+ 
+ void FrameBuffer_ActivateBufferTexture(u32 t, u32 _frameBufferAddress)
+diff --git a/GLideN64/src/GBI.cpp b/GLideN64/src/GBI.cpp
+index 8f733d4..9f8f733 100644
+--- a/GLideN64/src/GBI.cpp
++++ b/GLideN64/src/GBI.cpp
+@@ -95,6 +95,7 @@ std::vector<SpecialMicrocodeInfo> specialMicrocodes =
+     { F3D,          false,  false,  false,  true,   0xe01e14be }, // Eikou no Saint Andrews
+     { F3DEX2ACCLAIM,true,   true,   false,  true,   0xe44df568 }, // Acclaim games: Turok2 & 3, Armories and South park
+     { F3D,          false,  true,   false,  true,   0xe62a706d }, // Fast3D
++	{ F3DEX095,     false,  false,  true,   true,   0xf89248e1 }, // Mario Kart 64, F3DLX 0.95 (two or more players)
+     { F3D,          false,  true,   false,  false,  0xfff0637d }, // Caribbean Nights
+ };
+ 
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
+index 0d80351..034fcf3 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
+@@ -377,6 +377,8 @@ graphics::PixelReadBuffer * ContextImpl::createPixelReadBuffer(size_t _sizeInByt
+ 	return nullptr;
+ }
+ 
++extern "C" unsigned n64_web_read; /* see Config_mupenplus.cpp */
++
+ graphics::ColorBufferReader * ContextImpl::createColorBufferReader(CachedTexture * _pTexture)
+ {
+ #if defined(EGL) && defined(OS_ANDROID)
+@@ -384,6 +386,9 @@ graphics::ColorBufferReader * ContextImpl::createColorBufferReader(CachedTexture
+ 		return new ColorBufferReaderWithEGLImage(_pTexture, m_cachedFunctions->getCachedBindTexture());
+ #endif
+ 
++	if (n64_web_read != 0)
++		return new ColorBufferReaderWithReadPixels(_pTexture);
++
+ 	if (m_glInfo.bufferStorage && m_glInfo.renderer != Renderer::Intel)
+ 		return new ColorBufferReaderWithBufferStorage(_pTexture, m_cachedFunctions->getCachedBindBuffer());
+ 
+diff --git a/GLideN64/src/VI.cpp b/GLideN64/src/VI.cpp
+index cc9f988..c08949c 100644
+--- a/GLideN64/src/VI.cpp
++++ b/GLideN64/src/VI.cpp
+@@ -19,6 +19,7 @@
+ #include "GLideNHQ/TxFilterExport.h"
+ #include <Graphics/Context.h>
+ 
++extern "C" int n64_net_on; /* online, graphics never write to the console's memory: see libretro.c */
+ using namespace std;
+ 
+ VIInfo VI;
+@@ -280,7 +281,7 @@ void VI_UpdateScreen()
+ 				 (config.generalEmulation.hacks & hack_RE2) == 0 &&
+ 				 !pBuffer->isValid(true)) {
+ 			gDP.changed |= CHANGED_CPU_FB_WRITE;
+-			if (config.frameBufferEmulation.copyToRDRAM == 0 && (config.generalEmulation.hacks & hack_subscreen) == 0)
++			if (n64_net_on != 0 || (config.frameBufferEmulation.copyToRDRAM == 0 && (config.generalEmulation.hacks & hack_subscreen) == 0))
+ 				pBuffer->copyRdram();
+ 		}
+ 
+diff --git a/GLideN64/src/gDP.cpp b/GLideN64/src/gDP.cpp
+index adf9d4a..235d1f8 100644
+--- a/GLideN64/src/gDP.cpp
++++ b/GLideN64/src/gDP.cpp
+@@ -952,6 +952,8 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
+ 	gSP.tri_num += 2;
+ }
+ 
++extern "C" unsigned n64_web_read;
++
+ void gDPFullSync()
+ {
+ 	enum
+@@ -985,7 +987,8 @@ void gDPFullSync()
+ 	if ((config.frameBufferEmulation.copyToRDRAM != Config::ctDisable || (config.generalEmulation.hacks & hack_subscreen) != 0) &&
+ 		!FBInfo::fbInfo.isSupported() &&
+ 		pCurrentBuffer != nullptr &&
+-		!pCurrentBuffer->isAuxiliary()
++		!pCurrentBuffer->isAuxiliary() &&
++		n64_web_read != 2 // only the auxiliary buffers: see Config_mupenplus.cpp
+ 	)
+ 		FrameBuffer_CopyToRDRAM(gDP.colorImage.address, config.frameBufferEmulation.copyToRDRAM == Config::ctSync);
+ 
+diff --git a/Makefile b/Makefile
+index 2c28955..e9cffbd 100644
+--- a/Makefile
++++ b/Makefile
+@@ -567,7 +567,7 @@ else ifeq ($(platform), emscripten)
+    #CPUFLAGS += -msimd128 -mfloat-abi=hard -mfpu=neon
+    HAVE_NEON = 0
+ 
+-   COREFLAGS += -DOS_LINUX
++   COREFLAGS += -DOS_LINUX -DWASM_JIT $(WJ_FLAGS)
+    STATIC_LINKING = 1
+ # Windows
+ else
+@@ -611,6 +611,10 @@ endif
+ 
+ include Makefile.common
+ 
++ifeq ($(platform), emscripten)
++   SOURCES_CXX += $(CORE_DIR)/src/device/r4300/wasm_jit.cpp
++endif
++
+ ifeq ($(HAVE_NEON), 1)
+    COREFLAGS += -DHAVE_NEON -D__ARM_NEON__ -D__NEON_OPT -ftree-vectorize -funsafe-math-optimizations -fno-finite-math-only -DUSE_SSE2NEON
+    ifeq (,$(filter $(platform),ios-arm64 tvos-arm64))
+diff --git a/custom/GLideN64/GLideN64.custom.ini.h b/custom/GLideN64/GLideN64.custom.ini.h
+index bc377cf..f0d73aa 100644
+--- a/custom/GLideN64/GLideN64.custom.ini.h
++++ b/custom/GLideN64/GLideN64.custom.ini.h
+@@ -18,6 +18,11 @@ char customini[] =
+ "Good_Name=Baku Bomberman (J) [!]\n"
+ "generalEmulation\\enableLegacyBlending=0\n"
+ "\n"
++"[BANJO-KAZOOIE]\n"
++"Good_Name=Banjo-Kazooie (U) [!]\n"
++"frameBufferEmulation\\copyToRDRAM=1\n"
++"frameBufferEmulation\\webRead=1\n"
++"\n"
+ "[BIOFREAKS]\n"
+ "Good_Name=Bio F.R.E.A.K.S. (E)(U)\n"
+ "frameBufferEmulation\\copyToRDRAM=1\n"
+@@ -269,6 +274,10 @@ char customini[] =
+ "Good_Name=Pokemon Puzzle League (E)(F)(G)(U)\n"
+ "texture\\enableHalosRemoval=1\n"
+ "\n"
++"[QUEST%2064]\n"
++"Good_Name=Quest 64 (U)\n"
++"texture\\enableHalosRemoval=1\n"
++"\n"
+ "[RAT%20ATTACK]\n"
+ "Good_Name=Rat Attack\n"
+ "frameBufferEmulation\\fbInfoDisabled=0\n"
+@@ -331,6 +340,12 @@ char customini[] =
+ "Good_Name=Tetrisphere (E)(U)\n"
+ "graphics2D\\correctTexrectCoords=2\n"
+ "\n"
++"[ZELDA%20MAJORA%27S%20MASK]\n"
++"Good_Name=Legend of Zelda, The - Majora's Mask (E)(U)\n"
++"frameBufferEmulation\\copyAuxToRDRAM=1\n"
++"frameBufferEmulation\\webRead=2\n"
++"generalEmulation\\enableLegacyBlending=0\n"
++"\n"
+ "[TIGGER%27S%20HONEY%20HUNT]\n"
+ "Good_Name=Tiggers Honey Hunt (E)(U)\n"
+ "frameBufferEmulation\\N64DepthCompare=1\n"
+diff --git a/custom/GLideN64/mupenplus/Config_mupenplus.cpp b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+index fb51f34..8295637 100644
+--- a/custom/GLideN64/mupenplus/Config_mupenplus.cpp
++++ b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+@@ -19,6 +19,13 @@ extern "C" {
+ 
+ Config config;
+ 
++// WebGL cannot map a buffer to read it, so the picture never reached the console's memory. A game
++// that needs it there says so in GLideN64.custom.ini.h with "webRead", and it is read straight,
++// which waits for the graphics card: 1 the finished picture and the auxiliary buffers, 2 only the
++// auxiliary ones. 0, every other game, as always.
++extern "C" unsigned n64_web_read;
++unsigned n64_web_read = 0;
++
+ std::string replaceChars(std::string myString)
+ {
+ 	for (size_t pos = myString.find(' '); pos != std::string::npos; pos = myString.find(' ', pos))
+@@ -88,6 +95,8 @@ void LoadCustomSettings(bool internal)
+ 						config.frameBufferEmulation.nativeResFactor = atoi(l.value);
+ 					else if (!strcmp(l.name, "frameBufferEmulation\\copyToRDRAM"))
+ 						config.frameBufferEmulation.copyToRDRAM = atoi(l.value);
++					else if (!strcmp(l.name, "frameBufferEmulation\\webRead"))
++						n64_web_read = atoi(l.value);
+ 					else if (!strcmp(l.name, "frameBufferEmulation\\copyFromRDRAM"))
+ 						config.frameBufferEmulation.copyFromRDRAM = atoi(l.value);
+ 					else if (!strcmp(l.name, "frameBufferEmulation\\copyDepthToRDRAM"))
+diff --git a/custom/mupen64plus-core/main/mupen64plus.ini.h b/custom/mupen64plus-core/main/mupen64plus.ini.h
+index 4d05aa3..d131424 100644
+--- a/custom/mupen64plus-core/main/mupen64plus.ini.h
++++ b/custom/mupen64plus-core/main/mupen64plus.ini.h
+@@ -17719,7 +17719,6 @@ char inifile[] =
+ "Mempak=Yes\n"
+ "Rumble=Yes\n"
+ "Players=4\n"
+-"CountPerOp=1\n"
+ "\n"
+ "[361F65D37F41536CDE98F83CAD456217]\n"
+ "GoodName=Wipeout 64 (U) [o1]\n"
+diff --git a/custom/mupen64plus-core/plugin/emulate_game_controller_via_libretro.c b/custom/mupen64plus-core/plugin/emulate_game_controller_via_libretro.c
+index 8a132d4..28d6b88 100644
+--- a/custom/mupen64plus-core/plugin/emulate_game_controller_via_libretro.c
++++ b/custom/mupen64plus-core/plugin/emulate_game_controller_via_libretro.c
+@@ -308,8 +308,19 @@ static void inputGetKeys_reuse(int16_t analogX, int16_t analogY, int Control, BU
+    }
+ }
+ 
++#ifdef __EMSCRIPTEN__
++extern int n64_net_on, n64_net_reading;
++extern unsigned n64_net_now[4];
++#endif
+ void inputGetKeys_default( int Control, BUTTONS *Keys )
+ {
++#ifdef __EMSCRIPTEN__
++   if (n64_net_on && !n64_net_reading)
++   {
++      Keys->Value = n64_net_now[Control & 3];
++      return;
++   }
++#endif
+    unsigned i;
+    bool cbuttons_mode = false;
+    int16_t ret        = 0;
+@@ -379,6 +390,9 @@ void inputGetKeys_default( int Control, BUTTONS *Keys )
+       Keys->Value |= (analogY < 0) ? CSTICK_UP : CSTICK_DOWN;
+ 
+    inputGetKeys_reuse(analogX, analogY, Control, Keys);
++#ifdef WJ_TRACE
++   { extern void wasm_jit_keys(unsigned*); if (!Control) wasm_jit_keys(&Keys->Value); }
++#endif
+ }
+ 
+ 
+diff --git a/libretro-common/glsm/glsm.c b/libretro-common/glsm/glsm.c
+index a626894..6568e71 100644
+--- a/libretro-common/glsm/glsm.c
++++ b/libretro-common/glsm/glsm.c
+@@ -271,7 +271,15 @@ struct retro_hw_render_callback hw_render;
+ static struct gl_cached_state gl_state;
+ 
+ static bool copy_image_support = 0;
+-static struct gl_program_uniforms program_uniforms[MAX_UNIFORMS][MAX_UNIFORMS];
++/* What each program was last given, by program and by uniform. It grows as needed: on the web
++ * all GL objects share one counter, and a program's number can be any. */
++struct gl_program_cache
++{
++   struct gl_program_uniforms *uniforms;
++   GLint count;
++};
++static struct gl_program_cache *program_caches;
++static GLuint program_caches_count;
+ static struct gl_framebuffers* framebuffers[MAX_FRAMEBUFFERS];
+ 
+ static GLenum active_texture;
+@@ -279,6 +287,47 @@ static int window_first = 0;
+ static int resetting_context = 0;
+ extern void retroChangeWindow();
+ 
++static struct gl_program_uniforms *uniform_slot(GLint location)
++{
++   static struct gl_program_uniforms none;
++   struct gl_program_cache *cache;
++   const GLuint program = gl_state.program;
++
++   if (location < 0) /* a uniform the program does not have: GL ignores it */
++      return &none;
++   if (program >= program_caches_count)
++   {
++      const GLuint count = program + 256;
++      struct gl_program_cache *grown = (struct gl_program_cache*)realloc(program_caches, count * sizeof(*grown));
++      if (!grown)
++         abort();
++      memset(grown + program_caches_count, 0, (count - program_caches_count) * sizeof(*grown));
++      program_caches = grown;
++      program_caches_count = count;
++   }
++   cache = &program_caches[program];
++   if (location >= cache->count)
++   {
++      const GLint count = location + 32;
++      struct gl_program_uniforms *grown = (struct gl_program_uniforms*)realloc(cache->uniforms, count * sizeof(*grown));
++      if (!grown)
++         abort();
++      memset(grown + cache->count, 0, (count - cache->count) * sizeof(*grown));
++      cache->uniforms = grown;
++      cache->count = count;
++   }
++   return &cache->uniforms[location];
++}
++
++static void uniform_forget(GLuint program)
++{
++   if (program >= program_caches_count)
++      return;
++   free(program_caches[program].uniforms);
++   program_caches[program].uniforms = NULL;
++   program_caches[program].count = 0;
++}
++
+ void bindFBO(GLenum target)
+ {
+ #ifdef HAVE_OPENGLES2
+@@ -1670,9 +1719,7 @@ GLuint rglCreateProgram(void)
+    log_cb(RETRO_LOG_INFO, "glCreateProgram.\n");
+ #endif
+    GLuint temp = glCreateProgram();
+-   int i;
+-   for (i = 0; i < MAX_UNIFORMS; ++i)
+-      memset(&program_uniforms[temp][i], 0, sizeof(struct gl_program_uniforms));
++   uniform_forget(temp);
+    return temp;
+ }
+ 
+@@ -1899,6 +1946,7 @@ void rglDeleteProgram(GLuint program)
+ #endif
+    if (!resetting_context)
+       glDeleteProgram(program);
++   uniform_forget(program);
+ }
+ 
+ /*
+@@ -1969,9 +2017,9 @@ void rglUniform1f(GLint location, GLfloat v0)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform1f.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform1f != v0) {
++   if (uniform_slot(location)->uniform1f != v0) {
+       glUniform1f(location, v0);
+-      program_uniforms[gl_state.program][location].uniform1f = v0;
++      uniform_slot(location)->uniform1f = v0;
+    }
+ }
+ 
+@@ -1986,9 +2034,9 @@ void rglUniform1fv(GLint location,  GLsizei count,  const GLfloat *value)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform1fv.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform1f != value[0]) {
++   if (uniform_slot(location)->uniform1f != value[0]) {
+       glUniform1fv(location, count, value);
+-      program_uniforms[gl_state.program][location].uniform1f = value[0];
++      uniform_slot(location)->uniform1f = value[0];
+    }
+ }
+ 
+@@ -2003,9 +2051,9 @@ void rglUniform1iv(GLint location,  GLsizei count,  const GLint *value)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform1iv.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform1i != value[0]) {
++   if (uniform_slot(location)->uniform1i != value[0]) {
+       glUniform1iv(location, count, value);
+-      program_uniforms[gl_state.program][location].uniform1i = value[0];
++      uniform_slot(location)->uniform1i = value[0];
+    }
+ }
+ 
+@@ -2094,9 +2142,9 @@ void rglUniform1i(GLint location, GLint v0)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform1i.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform1i != v0) {
++   if (uniform_slot(location)->uniform1i != v0) {
+       glUniform1i(location, v0);
+-      program_uniforms[gl_state.program][location].uniform1i = v0;
++      uniform_slot(location)->uniform1i = v0;
+    }
+ }
+ 
+@@ -2111,10 +2159,10 @@ void rglUniform2f(GLint location, GLfloat v0, GLfloat v1)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform2f.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform2f[0] != v0 || program_uniforms[gl_state.program][location].uniform2f[1] != v1) {
++   if (uniform_slot(location)->uniform2f[0] != v0 || uniform_slot(location)->uniform2f[1] != v1) {
+       glUniform2f(location, v0, v1);
+-      program_uniforms[gl_state.program][location].uniform2f[0] = v0;
+-      program_uniforms[gl_state.program][location].uniform2f[1] = v1;
++      uniform_slot(location)->uniform2f[0] = v0;
++      uniform_slot(location)->uniform2f[1] = v1;
+    }
+ }
+ 
+@@ -2129,10 +2177,10 @@ void rglUniform2i(GLint location, GLint v0, GLint v1)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform2i.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform2i[0] != v0 || program_uniforms[gl_state.program][location].uniform2i[1] != v1) {
++   if (uniform_slot(location)->uniform2i[0] != v0 || uniform_slot(location)->uniform2i[1] != v1) {
+       glUniform2i(location, v0, v1);
+-      program_uniforms[gl_state.program][location].uniform2i[0] = v0;
+-      program_uniforms[gl_state.program][location].uniform2i[1] = v1;
++      uniform_slot(location)->uniform2i[0] = v0;
++      uniform_slot(location)->uniform2i[1] = v1;
+    }
+ }
+ 
+@@ -2147,10 +2195,10 @@ void rglUniform2fv(GLint location, GLsizei count, const GLfloat *value)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform2fv.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform2f[0] != value[0] || program_uniforms[gl_state.program][location].uniform2f[1] != value[1]) {
++   if (uniform_slot(location)->uniform2f[0] != value[0] || uniform_slot(location)->uniform2f[1] != value[1]) {
+       glUniform2fv(location, count, value);
+-      program_uniforms[gl_state.program][location].uniform2f[0] = value[0];
+-      program_uniforms[gl_state.program][location].uniform2f[1] = value[1];
++      uniform_slot(location)->uniform2f[0] = value[0];
++      uniform_slot(location)->uniform2f[1] = value[1];
+    }
+ }
+ 
+@@ -2165,11 +2213,11 @@ void rglUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform3f.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform3f[0] != v0 || program_uniforms[gl_state.program][location].uniform3f[1] != v1 || program_uniforms[gl_state.program][location].uniform3f[2] != v2) {
++   if (uniform_slot(location)->uniform3f[0] != v0 || uniform_slot(location)->uniform3f[1] != v1 || uniform_slot(location)->uniform3f[2] != v2) {
+       glUniform3f(location, v0, v1, v2);
+-      program_uniforms[gl_state.program][location].uniform3f[0] = v0;
+-      program_uniforms[gl_state.program][location].uniform3f[1] = v1;
+-      program_uniforms[gl_state.program][location].uniform3f[2] = v2;
++      uniform_slot(location)->uniform3f[0] = v0;
++      uniform_slot(location)->uniform3f[1] = v1;
++      uniform_slot(location)->uniform3f[2] = v2;
+    }
+ }
+ 
+@@ -2184,11 +2232,11 @@ void rglUniform3fv(GLint location, GLsizei count, const GLfloat *value)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform3fv.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform3f[0] != value[0] || program_uniforms[gl_state.program][location].uniform3f[1] != value[1] || program_uniforms[gl_state.program][location].uniform3f[2] != value[2]) {
++   if (uniform_slot(location)->uniform3f[0] != value[0] || uniform_slot(location)->uniform3f[1] != value[1] || uniform_slot(location)->uniform3f[2] != value[2]) {
+       glUniform3fv(location, count, value);
+-      program_uniforms[gl_state.program][location].uniform3f[0] = value[0];
+-      program_uniforms[gl_state.program][location].uniform3f[1] = value[1];
+-      program_uniforms[gl_state.program][location].uniform3f[2] = value[2];
++      uniform_slot(location)->uniform3f[0] = value[0];
++      uniform_slot(location)->uniform3f[1] = value[1];
++      uniform_slot(location)->uniform3f[2] = value[2];
+    }
+ }
+ 
+@@ -2203,12 +2251,12 @@ void rglUniform4i(GLint location, GLint v0, GLint v1, GLint v2, GLint v3)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform4i.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform4i[0] != v0 || program_uniforms[gl_state.program][location].uniform4i[1] != v1 || program_uniforms[gl_state.program][location].uniform4i[2] != v2 || program_uniforms[gl_state.program][location].uniform4i[3] != v3) {
++   if (uniform_slot(location)->uniform4i[0] != v0 || uniform_slot(location)->uniform4i[1] != v1 || uniform_slot(location)->uniform4i[2] != v2 || uniform_slot(location)->uniform4i[3] != v3) {
+       glUniform4i(location, v0, v1, v2, v3);
+-      program_uniforms[gl_state.program][location].uniform4i[0] = v0;
+-      program_uniforms[gl_state.program][location].uniform4i[1] = v1;
+-      program_uniforms[gl_state.program][location].uniform4i[2] = v2;
+-      program_uniforms[gl_state.program][location].uniform4i[3] = v3;
++      uniform_slot(location)->uniform4i[0] = v0;
++      uniform_slot(location)->uniform4i[1] = v1;
++      uniform_slot(location)->uniform4i[2] = v2;
++      uniform_slot(location)->uniform4i[3] = v3;
+    }
+ }
+ 
+@@ -2223,12 +2271,12 @@ void rglUniform4f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform4f.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform4f[0] != v0 || program_uniforms[gl_state.program][location].uniform4f[1] != v1 || program_uniforms[gl_state.program][location].uniform4f[2] != v2 || program_uniforms[gl_state.program][location].uniform4f[3] != v3) {
++   if (uniform_slot(location)->uniform4f[0] != v0 || uniform_slot(location)->uniform4f[1] != v1 || uniform_slot(location)->uniform4f[2] != v2 || uniform_slot(location)->uniform4f[3] != v3) {
+       glUniform4f(location, v0, v1, v2, v3);
+-      program_uniforms[gl_state.program][location].uniform4f[0] = v0;
+-      program_uniforms[gl_state.program][location].uniform4f[1] = v1;
+-      program_uniforms[gl_state.program][location].uniform4f[2] = v2;
+-      program_uniforms[gl_state.program][location].uniform4f[3] = v3;
++      uniform_slot(location)->uniform4f[0] = v0;
++      uniform_slot(location)->uniform4f[1] = v1;
++      uniform_slot(location)->uniform4f[2] = v2;
++      uniform_slot(location)->uniform4f[3] = v3;
+    }
+ }
+ 
+@@ -2243,12 +2291,12 @@ void rglUniform4fv(GLint location, GLsizei count, const GLfloat *value)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform4fv.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform4f[0] != value[0] || program_uniforms[gl_state.program][location].uniform4f[1] != value[1] || program_uniforms[gl_state.program][location].uniform4f[2] != value[2] || program_uniforms[gl_state.program][location].uniform4f[3] != value[3]) {
++   if (uniform_slot(location)->uniform4f[0] != value[0] || uniform_slot(location)->uniform4f[1] != value[1] || uniform_slot(location)->uniform4f[2] != value[2] || uniform_slot(location)->uniform4f[3] != value[3]) {
+       glUniform4fv(location, count, value);
+-      program_uniforms[gl_state.program][location].uniform4f[0] = value[0];
+-      program_uniforms[gl_state.program][location].uniform4f[1] = value[1];
+-      program_uniforms[gl_state.program][location].uniform4f[2] = value[2];
+-      program_uniforms[gl_state.program][location].uniform4f[3] = value[3];
++      uniform_slot(location)->uniform4f[0] = value[0];
++      uniform_slot(location)->uniform4f[1] = value[1];
++      uniform_slot(location)->uniform4f[2] = value[2];
++      uniform_slot(location)->uniform4f[3] = value[3];
+    }
+ }
+ 
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index cabae39..068e4e9 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -402,6 +402,12 @@ static void n64StateCallback(void *Context, m64p_core_param param_type, int new_
+     }
+ }
+ 
++static void free_game_data(void)
++{
++    if (game_data != (uint8_t*)mem_base_u32(g_mem_base, MM_CART_ROM))
++        free(game_data);
++}
++
+ static bool emu_step_load_data()
+ {
+     log_cb(RETRO_LOG_DEBUG, CORE_NAME ": [EmuThread] M64CMD_ROM_OPEN\n");
+@@ -413,7 +419,7 @@ static bool emu_step_load_data()
+         goto load_fail;
+     }
+ 
+-    free(game_data);
++    free_game_data();
+     game_data = NULL;
+ 
+     log_cb(RETRO_LOG_DEBUG, CORE_NAME ": [EmuThread] M64CMD_ROM_GET_HEADER\n");
+@@ -428,7 +434,7 @@ static bool emu_step_load_data()
+     return true;
+ 
+ load_fail:
+-    free(game_data);
++    free_game_data();
+     game_data = NULL;
+     //stop = 1;
+ 
+@@ -662,7 +668,11 @@ void retro_get_system_info(struct retro_system_info *info)
+     info->library_name = "Mupen64Plus-Next";
+     info->library_version = "2.8" FLAVOUR_VERSION GIT_VERSION;
+     info->valid_extensions = "n64|v64|z64|bin|u1";
++#ifdef __EMSCRIPTEN__
++    info->need_fullpath = true; /* read straight into the console's memory: see load_rom_file */
++#else
+     info->need_fullpath = false;
++#endif
+     info->block_extract = false;
+ }
+ 
+@@ -1875,6 +1885,31 @@ static bool retro_init_vulkan(void)
+ #endif
+ }
+ 
++#ifdef __EMSCRIPTEN__
++/* The ROM goes from the file to where the console sees it. Through the frontend it would be
++ * three times in memory at once, up to 192 MB, and a WebAssembly memory never shrinks. */
++static bool load_rom_file(const char *path)
++{
++    uint8_t *rom = (uint8_t*)mem_base_u32(g_mem_base, MM_CART_ROM);
++    long size;
++    FILE *file = path ? fopen(path, "rb") : NULL;
++    if (!file)
++        return false;
++    fseek(file, 0, SEEK_END);
++    size = ftell(file);
++    rewind(file);
++    if (size < 4096 || size > CART_ROM_MAX_SIZE || fread(rom, 1, size, file) != (size_t)size)
++    {
++        fclose(file);
++        return false;
++    }
++    fclose(file);
++    game_data = rom;
++    game_size = size;
++    return true;
++}
++#endif
++
+ bool retro_load_game(const struct retro_game_info *game)
+ {
+     char* gamePath;
+@@ -1979,9 +2014,19 @@ bool retro_load_game(const struct retro_game_info *game)
+     }
+ #endif
+ 
++#ifdef __EMSCRIPTEN__
++    if (!game->data)
++    {
++        if (!load_rom_file(game->path))
++            return false;
++    }
++    else
++#endif
++    {
+     game_data = malloc(game->size);
+     memcpy(game_data, game->data, game->size);
+     game_size = game->size;
++    }
+ 
+     if (!emu_step_load_data())
+         return false;
+@@ -2039,8 +2084,86 @@ void retro_unload_game(void)
+     retro_savestate_complete = false;
+ }
+ 
++#ifdef __EMSCRIPTEN__
++/* Online play. Each device runs its own console and what travels is each player's buttons, with
++ * the frame they belong to. A frame does not start without everybody's, so all the consoles do
++ * exactly the same however late a message comes. Graphics must then never touch the console's
++ * memory: what a GPU draws is not the same on two devices, nor at two resolutions. */
++#include <emscripten.h>
++int n64_net_on = 0, n64_net_reading = 0;
++unsigned n64_net_now[4];
++#define NET_RING 256
++#define NET_MARK 120
++static unsigned net_keys[4][NET_RING], net_until[4], net_frame, net_players, net_pressed, net_marked, net_hash;
++static double net_rate = 1, net_debt;
++static unsigned net_loads;
++extern void inputGetKeys_default(int Control, BUTTONS *Keys);
++
++EMSCRIPTEN_KEEPALIVE void n64_net_start(int players)
++{
++    memset(net_keys, 0, sizeof(net_keys));
++    memset(net_until, 0, sizeof(net_until));
++    memset(n64_net_now, 0, sizeof(n64_net_now));
++    net_players = players < 1 ? 1 : players > 4 ? 4 : players;
++    net_frame = net_pressed = net_marked = net_hash = 0;
++    net_rate = 1;
++    net_debt = 0;
++    n64_net_on = 1;
++}
++EMSCRIPTEN_KEEPALIVE void n64_net_stop(void) { n64_net_on = 0; }
++/* Buttons of a player's next frame */
++EMSCRIPTEN_KEEPALIVE void n64_net_push(int player, unsigned keys)
++{
++    if (player >= 0 && player < 4 && net_until[player] - net_frame < NET_RING)
++        net_keys[player][net_until[player]++ % NET_RING] = keys;
++}
++/* What is being pressed on this device, on its first controller */
++EMSCRIPTEN_KEEPALIVE unsigned n64_net_pressed(void) { return net_pressed; }
++EMSCRIPTEN_KEEPALIVE unsigned n64_net_frame(void) { return net_frame; }
++/* States loaded so far: loading one takes a few turns of the frontend */
++EMSCRIPTEN_KEEPALIVE unsigned n64_net_loads(void) { return net_loads; }
++EMSCRIPTEN_KEEPALIVE unsigned n64_net_marked(void) { return net_marked; }
++EMSCRIPTEN_KEEPALIVE unsigned n64_net_hash(void) { return net_hash; }
++/* 1 = full speed; a little less for whoever is ahead */
++EMSCRIPTEN_KEEPALIVE void n64_net_rate(double rate) { net_rate = rate; }
++
++static bool net_begin(void)
++{
++    unsigned i;
++    BUTTONS keys;
++    keys.Value = 0;
++    n64_net_reading = 1;
++    inputGetKeys_default(0, &keys);
++    n64_net_reading = 0;
++    net_pressed = keys.Value;
++    net_debt += 1 - net_rate;
++    if (net_debt >= 1) { net_debt -= 1; return false; }
++    for (i = 0; i < net_players; i++)
++        if (net_until[i] == net_frame) return false;
++    for (i = 0; i < net_players; i++)
++        n64_net_now[i] = net_keys[i][net_frame % NET_RING];
++    return true;
++}
++static void net_end(void)
++{
++    if (++net_frame % NET_MARK == 0)
++    {
++        const uint32_t *ram = (const uint32_t*)g_dev.rdram.dram;
++        uint32_t h = 2166136261u;
++        size_t i, n = g_dev.rdram.dram_size / 4;
++        for (i = 0; i < n; i++) h = (h ^ ram[i]) * 16777619u;
++        net_hash = h;
++        net_marked = net_frame;
++    }
++}
++#endif
++
+ void retro_run (void)
+ {
++#ifdef __EMSCRIPTEN__
++    if (n64_net_on && !net_begin())
++        return;
++#endif
+     libretro_swap_buffer = false;
+     static bool updated = false;
+ 
+@@ -2062,6 +2185,10 @@ void retro_run (void)
+     }
+ 
+     co_switch(game_thread);
++#ifdef __EMSCRIPTEN__
++    if (n64_net_on)
++        net_end();
++#endif
+ 
+     if(current_rdp_type == RDP_PLUGIN_GLIDEN64)
+     {
+@@ -2197,6 +2324,9 @@ bool retro_unserialize(const void *data, size_t size)
+       glsm_ctl(GLSM_CTL_STATE_UNBIND, NULL);
+    }
+ 
++#ifdef __EMSCRIPTEN__
++   net_loads++;
++#endif
+    return true;
+ }
+ 
+diff --git a/mupen64plus-core/src/device/memory/memory.c b/mupen64plus-core/src/device/memory/memory.c
+index ecee767..ae6d8dd 100644
+--- a/mupen64plus-core/src/device/memory/memory.c
++++ b/mupen64plus-core/src/device/memory/memory.c
+@@ -21,6 +21,8 @@
+ 
+ #include "memory.h"
+ 
++#include <string.h> /* memset */
++
+ #include "api/callbacks.h"
+ #include "api/m64p_types.h"
+ 
+@@ -240,8 +242,9 @@ enum {
+ 
+ void* init_mem_base(void)
+ {
+-    void* mem_base;
++    void* mem_base = NULL;
+ 
++#ifndef __EMSCRIPTEN__ /* 512 MB really allocated on the web: use the compressed layout (77 MB) */
+     /* First try the full mem base alloc */
+ #ifdef _WIN32
+     mem_base = _aligned_malloc(MB_MAX_SIZE_FULL, MB_RDRAM_DRAM_ALIGNMENT_REQUIREMENT);
+@@ -253,10 +256,19 @@ void* init_mem_base(void)
+     if (posix_memalign(&mem_base, MB_RDRAM_DRAM_ALIGNMENT_REQUIREMENT, MB_MAX_SIZE_FULL) != 0)
+         mem_base = NULL;
+ #endif // HAVE_LIBNX
++#endif
+ #endif
+     if (mem_base == NULL) {
+         /* if it failed, try the compressed mem base alloc */
+         mem_base = malloc(MB_MAX_SIZE);
++#ifdef __EMSCRIPTEN__
++        /* What games find in unset memory must not depend on the heap. The cartridge's 64 MB
++         * are left alone: they come new, all zeros, and most games never touch the half of them. */
++        if (mem_base) {
++            memset(mem_base, 0, MB_CART_ROM);
++            memset((unsigned char*)mem_base + MB_RSP_MEM, 0, MB_MAX_SIZE - MB_RSP_MEM);
++        }
++#endif
+         if (mem_base != NULL) {
+             /* Compressed mem base mode has LSB = 1 */
+             assert(MEM_BASE_MODE(mem_base) == 0);
+diff --git a/mupen64plus-core/src/device/r4300/cached_interp.c b/mupen64plus-core/src/device/r4300/cached_interp.c
+index b46d99a..a6b5c5b 100644
+--- a/mupen64plus-core/src/device/r4300/cached_interp.c
++++ b/mupen64plus-core/src/device/r4300/cached_interp.c
+@@ -36,6 +36,9 @@
+ #include "device/r4300/idec.h"
+ #include "main/main.h"
+ #include "osal/preproc.h"
++#ifdef WASM_JIT
++#include "device/r4300/wasm_jit.h"
++#endif
+ 
+ #ifdef DBG
+ #include "debugger/dbg_debugger.h"
+@@ -787,7 +790,13 @@ void cached_interp_init_block(struct r4300_core* r4300, uint32_t address)
+     {
+         b->block[i].addr = b->start + 4*i;
+         b->block[i].ops = cached_interp_NOTCOMPILED;
++#ifdef WASM_JIT
++        b->block[i].local_addr = 0;
++#endif
+     }
++#ifdef WASM_JIT
++    wasm_jit_page_reset(b->start >> 12);
++#endif
+ 
+     /* here we're marking the block as a valid code even if it's not compiled
+      * yet as the game should have already set up the code correctly.
+@@ -932,6 +941,9 @@ void init_blocks(struct cached_interp* cinterp)
+ void free_blocks(struct cached_interp* cinterp)
+ {
+     size_t i;
++#ifdef WASM_JIT
++    wasm_jit_clear();
++#endif
+     for (i = 0; i < 0x100000; ++i)
+     {
+         if (cinterp->blocks[i])
+@@ -995,6 +1007,10 @@ void run_cached_interpreter(struct r4300_core* r4300)
+ #endif
+ #ifdef DBG
+         if (g_DebuggerActive) update_debugger((*r4300_pc_struct(r4300))->addr);
++#endif
++#ifdef WASM_JIT
++        /* translated code can only start right after a jump */
++        if (r4300->pc->addr == r4300->cp0.last_addr && wasm_jit_enabled && wasm_jit_run(r4300)) continue;
+ #endif
+         (*r4300_pc_struct(r4300))->ops();
+     }
+diff --git a/mupen64plus-core/src/device/r4300/interrupt.c b/mupen64plus-core/src/device/r4300/interrupt.c
+index 9c81a18..6857c12 100644
+--- a/mupen64plus-core/src/device/r4300/interrupt.c
++++ b/mupen64plus-core/src/device/r4300/interrupt.c
+@@ -584,6 +584,9 @@ void gen_interrupt(struct r4300_core* r4300)
+     switch (r4300->cp0.q.first->data.type)
+     {
+         case VI_INT:
++#ifdef WJ_TRACE
++            { extern void wasm_jit_trace(void); wasm_jit_trace(); }
++#endif
+             call_interrupt_handler(&r4300->cp0, 0);
+             break;
+ 
+diff --git a/mupen64plus-core/src/device/r4300/x86/assemble_struct.h b/mupen64plus-core/src/device/r4300/x86/assemble_struct.h
+index cd13f5f..316d340 100644
+--- a/mupen64plus-core/src/device/r4300/x86/assemble_struct.h
++++ b/mupen64plus-core/src/device/r4300/x86/assemble_struct.h
+@@ -36,9 +36,11 @@ struct regcache_state {
+ struct reg_cache
+ {
+     int need_map;
++#ifndef __EMSCRIPTEN__ /* only for the x86 recompiler: 100 bytes per instruction */
+     void *needed_registers[8];
+     unsigned char jump_wrapper[62];
+     int need_cop1_check;
++#endif
+ };
+ 
+ struct jump_table
+diff --git a/mupen64plus-core/src/main/rom.c b/mupen64plus-core/src/main/rom.c
+index ed59d01..ed5ffb7 100644
+--- a/mupen64plus-core/src/main/rom.c
++++ b/mupen64plus-core/src/main/rom.c
+@@ -131,7 +131,7 @@ static void swap_copy_rom(void* dst, const void* src, size_t len, unsigned char*
+     }
+     else {
+         *imagetype = Z64IMAGE;
+-        memcpy(dst, src, len);
++        if (dst != src) memcpy(dst, src, len);
+     }
+ }
+ 

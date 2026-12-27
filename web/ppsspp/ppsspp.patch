@@ -1,0 +1,498 @@
+diff --git a/Common/GPU/ShaderTranslation.cpp b/Common/GPU/ShaderTranslation.cpp
+index 6399739..89dff63 100644
+--- a/Common/GPU/ShaderTranslation.cpp
++++ b/Common/GPU/ShaderTranslation.cpp
+@@ -34,6 +34,18 @@
+ #undef free
+ #endif
+ 
++#ifdef __EMSCRIPTEN__
++// Shaders are written for WebGL from the start. glslang and SPIRV-Cross were 3 MB of code that
++// never ran and took memory in the browser.
++#include "Common/GPU/ShaderTranslation.h"
++void ShaderTranslationInit() {}
++void ShaderTranslationShutdown() {}
++bool TranslateShader(std::string *dest, ShaderLanguage destLang, const ShaderLanguageDesc &desc, TranslatedShaderMetadata *destMetadata, std::string src, ShaderLanguage srcLang, ShaderStage stage, std::string *errorMessage) {
++	*errorMessage = "Not in this build";
++	return false;
++}
++#else
++
+ #include "Common/Log.h"
+ #include "Common/StringUtils.h"
+ #include "Common/GPU/Shader.h"
+@@ -330,3 +342,5 @@ bool TranslateShader(std::string *dest, ShaderLanguage destLang, const ShaderLan
+ 		return false;
+ 	}
+ }
++
++#endif  // __EMSCRIPTEN__
+diff --git a/Common/Thread/ThreadManager.cpp b/Common/Thread/ThreadManager.cpp
+index a98f78c..fea0e50 100644
+--- a/Common/Thread/ThreadManager.cpp
++++ b/Common/Thread/ThreadManager.cpp
+@@ -20,7 +20,12 @@
+ // * For some tasks, splitting the input values up linearly between the threads
+ //   is not fair. However, we ignore that for now.
+ 
++#ifdef __EMSCRIPTEN__
++// Every thread is a worker with its own memory in the browser, and these are almost always idle.
++const int MIN_IO_BLOCKING_THREADS = 1;
++#else
+ const int MIN_IO_BLOCKING_THREADS = 4;
++#endif
+ static constexpr size_t TASK_PRIORITY_COUNT = (size_t)TaskPriority::COUNT;
+ 
+ ThreadManager g_threadManager;
+diff --git a/Core/HW/MediaEngine.cpp b/Core/HW/MediaEngine.cpp
+index f5bf6a0..16ee3f7 100644
+--- a/Core/HW/MediaEngine.cpp
++++ b/Core/HW/MediaEngine.cpp
+@@ -554,7 +554,13 @@ bool MediaEngine::setVideoStream(int streamNum, bool force) {
+ 
+ 		AVDictionary *opt = nullptr;
+ 		// Allow ffmpeg to use any number of threads it wants.  Without this, it doesn't use threads.
++#ifdef __EMSCRIPTEN__
++		// Here each thread is a whole worker: ten of them at the first video closed the page
++		// on phones. A 480x272 video needs just one.
++		av_dict_set(&opt, "threads", "1", 0);
++#else
+ 		av_dict_set(&opt, "threads", "0", 0);
++#endif
+ 		int openResult = avcodec_open2(m_pCodecCtx, pCodec, &opt);
+ 		av_dict_free(&opt);
+ 		if (openResult < 0) {
+diff --git a/Core/MIPS/IR/IRInst.h b/Core/MIPS/IR/IRInst.h
+index 4348d52..b5d8b08 100644
+--- a/Core/MIPS/IR/IRInst.h
++++ b/Core/MIPS/IR/IRInst.h
+@@ -242,6 +242,9 @@ enum class IROp : uint8_t {
+ 
+ 	Nop,
+ 	Bad,
++
++	// Browser only: first instruction of a block translated by WasmJit. constant = function, src1 + (src2<<8) = which block.
++	WasmBlock,
+ };
+ 
+ enum IRComparison {
+diff --git a/Core/MIPS/IR/IRJit.cpp b/Core/MIPS/IR/IRJit.cpp
+index f495d4f..408c51f 100644
+--- a/Core/MIPS/IR/IRJit.cpp
++++ b/Core/MIPS/IR/IRJit.cpp
+@@ -39,6 +39,12 @@
+ #include "Core/MIPS/IR/IRInterpreter.h"
+ #include "Core/MIPS/IR/IRJit.h"
+ #include "Core/MIPS/IR/IRNativeCommon.h"
++#include "Core/MIPS/IR/WasmJit.h"
++#include <unordered_map>
++#ifdef __EMSCRIPTEN__
++extern "C" double emscripten_get_now(void);
++#include <pthread.h>
++#endif
+ #include "Core/MIPS/JitCommon/JitCommon.h"
+ #include "Core/Reporting.h"
+ #include "Common/TimeUtil.h"
+@@ -166,9 +172,115 @@ bool IRJit::CompileBlock(u32 em_address, std::vector<IRInst> &instructions, u32
+ 	return true;
+ }
+ 
++#ifdef __EMSCRIPTEN__
++
++// Runs of a block in the interpreter before it is translated, and before a neighbour is worth taking along.
++static const u32 WASM_HOT = 150;
++static const u32 WASM_WARM = 8;
++static const size_t WASM_MAX_BLOCKS = 64;
++static const int WASM_MAX_INSTS = 2500;
++// Past this many, all are let go of: a long game kept adding them until the phone closed the page.
++// A fight uses about 2000; a limit under what is in use would translate without end.
++static const int WASM_MAX_MODULES = 6000;
++
++static const IRBlockCache *g_wasmBlocks;
++// Cycles of the blocks already translated: their Downcount is overwritten.
++static std::unordered_map<u32, u32> g_wasmCycles;
++
++const IRInst *WasmJitArenaInst(u32 offset) {
++	return g_wasmBlocks->GetArenaPtr() + offset;
++}
++
++// The three free bytes of Downcount count the runs.
++static inline u32 WasmRuns(const IRInst *inst) {
++	return inst->dest | (inst->src1 << 8) | (inst->src2 << 16);
++}
++static inline void WasmSetRuns(IRInst *inst, u32 runs) {
++	inst->dest = (u8)runs;
++	inst->src1 = (u8)(runs >> 8);
++	inst->src2 = (u8)(runs >> 16);
++}
++
++void IRJit::WasmCompile(u32 offset) {
++	g_wasmBlocks = &blocks_;
++	IRInst *arena = blocks_.GetMutableArenaPtr();
++	std::vector<WasmJitBlock> region;
++	int total = 0;
++	auto add = [&](u32 off) {
++		int num = blocks_.GetBlockNumFromIRArenaOffset(off);
++		if (num < 0)
++			return;
++		const IRBlock *b = blocks_.GetBlock(num);
++		if (!b->IsValid())
++			return;
++		region.push_back(WasmJitBlock{ b->GetOriginalStart(), off, arena + off, b->GetNumIRInstructions(),
++			arena[off].op == IROp::WasmBlock ? g_wasmCycles[off] : arena[off].constant });
++		total += b->GetNumIRInstructions();
++	};
++	add(offset);
++	// Follow the exits, nearest first.
++	for (size_t i = 0; i < region.size(); i++) {
++		for (int n = 0; n < region[i].count && region.size() < WASM_MAX_BLOCKS && total < WASM_MAX_INSTS; n++) {
++			const IRInst &inst = region[i].insts[n];
++			const bool isCall = inst.op == IROp::SetConst && inst.dest == MIPS_REG_RA;  // it will come back there
++			if (!isCall && (inst.op < IROp::ExitToConst || inst.op > IROp::ExitToConstIfLeZ || inst.op == IROp::ExitToReg || inst.op == IROp::ExitToPC))
++				continue;
++			if (!Memory::IsValid4AlignedAddress(inst.constant))
++				continue;
++			u32 op = Memory::ReadUnchecked_U32(inst.constant);
++			if ((op & 0xFF000000) != MIPS_EMUHACK_OPCODE)
++				continue;
++			u32 off = op & 0x00FFFFFF;
++			bool have = false;
++			for (const auto &r : region)
++				have = have || r.arenaOffset == off;
++			// Not the ones of other regions: again in each neighbour, they were two of every three.
++			if (!have && arena[off].op == IROp::Downcount && WasmRuns(&arena[off]) >= WASM_WARM)
++				add(off);
++		}
++	}
++#ifdef ONOKE_SPEED
++	double t0 = emscripten_get_now();
++#endif
++	int func = region.empty() ? 0 : WasmJitLink(WasmJitGenerate(region));
++#ifdef ONOKE_SPEED
++	g_wasmJitModules++;
++	g_wasmJitBlocks += (u32)region.size();
++	g_wasmJitMs += emscripten_get_now() - t0;
++#endif
++	if (!func) {
++		// Never again for this one.
++		WasmSetRuns(&arena[offset], 0xFFFFFF);
++		return;
++	}
++	for (size_t i = 0; i < region.size(); i++) {
++		IRInst &first = arena[region[i].arenaOffset];
++		if (first.op == IROp::WasmBlock)
++			continue;
++		g_wasmCycles[region[i].arenaOffset] = first.constant;
++		first.op = IROp::WasmBlock;
++		first.dest = 0;
++		first.src1 = (u8)i;
++		first.src2 = (u8)(i >> 8);
++		first.constant = (u32)func;
++	}
++}
++
++#endif
++
+ void IRJit::RunLoopUntil(u64 globalticks) {
+ 	PROFILE_THIS_SCOPE("jit");
+ 
++#ifdef __EMSCRIPTEN__
++	// The translated functions exist only in the thread that made them.
++	static pthread_t wasmThread;
++	if (!pthread_equal(wasmThread, pthread_self())) {
++		wasmThread = pthread_self();
++		ClearCache();
++		WasmJitForgetThread();
++	}
++#endif
++
+ 	// ApplyRoundingMode(true);
+ 	// IR Dispatcher
+ 	
+@@ -190,6 +302,36 @@ void IRJit::RunLoopUntil(u64 globalticks) {
+ 			if (opcode == MIPS_EMUHACK_OPCODE) {
+ 				u32 offset = inst & 0x00FFFFFF; // Alternatively, inst - opcode
+ 				const IRInst *instPtr = blocks_.GetArenaPtr() + offset;
++#ifdef __EMSCRIPTEN__
++				if (instPtr->op == IROp::WasmBlock) {
++#ifdef ONOKE_SPEED
++					g_wasmJitEntries++;
++#endif
++					u32 pc = ((WasmJitFunc)(uintptr_t)instPtr->constant)(mips, instPtr->src1 | (instPtr->src2 << 8));
++					mips->pc = pc;
++					if (!Memory::IsValid4AlignedAddress(pc)) {
++						Core_ExecException(pc, pc, ExecExceptionType::JUMP);
++						break;
++					}
++					continue;
++				}
++				if (wasmJit_ && instPtr->op == IROp::Downcount) {
++					u32 runs = WasmRuns(instPtr);
++					if (runs < WASM_HOT) {
++						WasmSetRuns(const_cast<IRInst *>(instPtr), runs + 1);
++#ifdef ONOKE_SPEED
++						g_wasmJitInterpreted++;
++#endif
++					} else if (runs == WASM_HOT) {
++						// Every module takes memory of the browser's, and the page has a limit on phones.
++						if (WasmJitModules() >= WASM_MAX_MODULES)
++							ClearCache();
++						else
++							WasmCompile(offset);
++						continue;
++					}
++				}
++#endif
+ 				// First op is always, except when using breakpoints, downcount, to save one dispatch inside IRInterpret.
+ 				// This branch is very cpu-branch-predictor-friendly so this still beats the dispatch.
+ 				if (instPtr->op == IROp::Downcount) {
+@@ -255,6 +397,10 @@ void IRBlockCache::Clear() {
+ 	byPage_.clear();
+ 	arena_.clear();
+ 	arena_.shrink_to_fit();
++#ifdef __EMSCRIPTEN__
++	WasmJitReset();
++	g_wasmCycles.clear();
++#endif
+ }
+ 
+ IRBlockCache::IRBlockCache(bool compileToNative) : compileToNative_(compileToNative) {}
+diff --git a/Core/MIPS/IR/IRJit.h b/Core/MIPS/IR/IRJit.h
+index 2024ecb..bba4669 100644
+--- a/Core/MIPS/IR/IRJit.h
++++ b/Core/MIPS/IR/IRJit.h
+@@ -147,6 +147,9 @@ class IRBlockCache : public JitBlockCacheDebugInterface {
+ 	const IRInst *GetArenaPtr() const {
+ 		return arena_.data();
+ 	}
++	IRInst *GetMutableArenaPtr() {
++		return arena_.data();
++	}
+ 	bool IsValidBlock(int blockNum) const override {
+ 		return blockNum >= 0 && blockNum < (int)blocks_.size() && blocks_[blockNum].IsValid();
+ 	}
+@@ -259,6 +262,11 @@ class IRJit : public JitInterface {
+ 
+ 	bool compilerEnabled_ = true;
+ 
++#ifdef __EMSCRIPTEN__
++	void WasmCompile(u32 offset);
++	bool wasmJit_ = true;
++#endif
++
+ 	// where to write branch-likely trampolines. not used atm
+ 	// u32 blTrampolines_;
+ 	// int blTrampolineCount_;
+diff --git a/Core/MIPS/JitCommon/JitCommon.cpp b/Core/MIPS/JitCommon/JitCommon.cpp
+index fd53e69..07f472a 100644
+--- a/Core/MIPS/JitCommon/JitCommon.cpp
++++ b/Core/MIPS/JitCommon/JitCommon.cpp
+@@ -106,7 +106,9 @@ namespace MIPSComp {
+ }
+ 
+ 	JitInterface *CreateNativeJit(MIPSState *mipsState, bool useIR) {
+-#if PPSSPP_ARCH(ARM)
++#ifdef __EMSCRIPTEN__
++		return new MIPSComp::IRJit(mipsState, false);  // The ones for x86 can't run in a browser. WasmJit is in IRJit.
++#elif PPSSPP_ARCH(ARM)
+ 		return new MIPSComp::ArmJit(mipsState);
+ #elif PPSSPP_ARCH(ARM64)
+ 		if (useIR)
+diff --git a/GPU/GPU.cpp b/GPU/GPU.cpp
+index ac0c39b..9ca26e5 100644
+--- a/GPU/GPU.cpp
++++ b/GPU/GPU.cpp
+@@ -60,7 +60,7 @@ static GPUCommon *CreateGPUCore(GPUCore gpuCore, GraphicsContext *ctx, Draw::Dra
+ #else
+ 		return nullptr;
+ #endif
+-#if !PPSSPP_PLATFORM(SWITCH) && !PPSSPP_PLATFORM(UWP)
++#if !PPSSPP_PLATFORM(SWITCH) && !PPSSPP_PLATFORM(UWP) && !defined(__EMSCRIPTEN__)
+ 	case GPUCORE_VULKAN:
+ 		if (!ctx) {
+ 			// Can this happen?
+diff --git a/libretro/LibretroGraphicsContext.cpp b/libretro/LibretroGraphicsContext.cpp
+index cc7a272..00682fc 100644
+--- a/libretro/LibretroGraphicsContext.cpp
++++ b/libretro/LibretroGraphicsContext.cpp
+@@ -121,7 +121,7 @@ LibretroGraphicsContext *LibretroGraphicsContext::CreateGraphicsContext() {
+ 		delete ctx;
+ 	}
+ 
+-#ifndef HAVE_LIBNX
++#if !defined(HAVE_LIBNX) && !defined(__EMSCRIPTEN__)
+ 	if (preferred == RETRO_HW_CONTEXT_DUMMY || preferred == RETRO_HW_CONTEXT_VULKAN) {
+ 		ctx = new LibretroVulkanContext();
+ 
+diff --git a/libretro/Makefile.common b/libretro/Makefile.common
+index 338eea7..4aa35f2 100644
+--- a/libretro/Makefile.common
++++ b/libretro/Makefile.common
+@@ -876,6 +876,7 @@ SOURCES_CXX += \
+ 	       $(COREDIR)/MIPS/IR/IRInst.cpp \
+ 	       $(COREDIR)/MIPS/IR/IRInterpreter.cpp \
+ 	       $(COREDIR)/MIPS/IR/IRJit.cpp \
++	       $(COREDIR)/MIPS/IR/WasmJit.cpp \
+ 	       $(COREDIR)/MIPS/IR/IRNativeCommon.cpp \
+ 	       $(COREDIR)/MIPS/IR/IRPassSimplify.cpp \
+ 	       $(COREDIR)/MIPS/IR/IRRegCache.cpp \
+diff --git a/libretro/libretro.cpp b/libretro/libretro.cpp
+index f5528ea..4a489b3 100644
+--- a/libretro/libretro.cpp
++++ b/libretro/libretro.cpp
+@@ -25,6 +25,7 @@
+ #include "Common/Data/Text/I18n.h"
+ #include "Common/StringUtils.h"
+ 
++#include "Core/MIPS/IR/WasmJit.h"
+ #include "Core/Config.h"
+ #include "Core/ConfigValues.h"
+ #include "Core/Core.h"
+@@ -74,6 +75,9 @@ static struct {
+    int32_t size;
+    int32_t capacity;
+ } output_audio_buffer = {NULL, 0, 0};
++// The emulator's thread fills the buffer while retro_run() sends it: without this, what
++// arrived during the sending was lost (crackling), and realloc could move the data under it.
++static std::mutex output_audio_mutex;
+ 
+ // Calculated swap interval is 'stable' if the same
+ // value is recorded for a number of retro_run()
+@@ -153,8 +157,15 @@ namespace Libretro
+ 
+    static void upload_output_audio_buffer()
+    {
+-      audio_batch_cb(output_audio_buffer.data, output_audio_buffer.size / 2);
+-      output_audio_buffer.size = 0;
++      // Taken out under the lock and sent without it: the sending can wait for the speakers.
++      static std::vector<int16_t> taken;
++      {
++         std::lock_guard<std::mutex> guard(output_audio_mutex);
++         taken.assign(output_audio_buffer.data, output_audio_buffer.data + output_audio_buffer.size);
++         output_audio_buffer.size = 0;
++      }
++      if (!taken.empty())
++         audio_batch_cb(taken.data(), taken.size() / 2);
+    }
+ 
+ 
+@@ -1319,7 +1330,11 @@ void retro_init(void)
+ 
+    g_VFS.Register("", new DirectoryReader(retro_base_dir));
+ 
++#ifdef __EMSCRIPTEN__
++   g_threadManager.Init(1, 1);
++#else
+    g_threadManager.Init(cpu_info.num_cores, cpu_info.logical_cpu_count);
++#endif
+ 
+    init_output_audio_buffer(2048);
+ }
+@@ -1797,6 +1812,16 @@ void retro_run(void)
+       if (emuThreadState != EmuThreadState::RUNNING)
+          EmuThreadStart();
+ 
++#ifdef ONOKE_SPEED
++      // Real speed: emulated time against the clock.
++      static double wall0 = 0.0; static u64 emu0 = 0;
++      double wall = time_now_d(); u64 emu = CoreTiming::GetGlobalTimeUs();
++      if (wall - wall0 >= 2.0) {
++         if (wall0 > 0.0) printf("VELOCIDAD %d%%\n", (int)((double)(emu - emu0) / 1e4 / (wall - wall0)));
++         wall0 = wall; emu0 = emu;
++         WasmJitReport();
++      }
++#endif
+       if (!ctx->ThreadFrame(true))
+       {
+          VsyncSwapIntervalDetect();
+@@ -2077,23 +2102,15 @@ inline int16_t Clamp16(int32_t sample) {
+ void System_AudioPushSamples(const int32_t *audio, int numSamples, float volume) {
+    // We ignore volume here, because it's handled by libretro presumably.
+ 
+-   // Convert to 16-bit audio for further processing.
+-   int16_t buffer[1024 * 2];
++   std::lock_guard<std::mutex> guard(output_audio_mutex);
+    int origSamples = numSamples * 2;
+-
+-   while (numSamples > 0) {
+-      int blockSize = std::min(1024, numSamples);
+-      for (int i = 0; i < blockSize; i++) {
+-         buffer[i * 2] = Clamp16(audio[i * 2]);
+-         buffer[i * 2 + 1] = Clamp16(audio[i * 2 + 1]);
+-      }
+-
+-      numSamples -= blockSize;
+-   }
+-
+    if (output_audio_buffer.capacity - output_audio_buffer.size < origSamples)
+       ensure_output_audio_buffer_capacity((output_audio_buffer.capacity + origSamples) * 1.5);
+-   memcpy(output_audio_buffer.data + output_audio_buffer.size, buffer, origSamples * sizeof(*output_audio_buffer.data));
++
++   // Convert to 16-bit audio, straight into the buffer.
++   int16_t *buffer = output_audio_buffer.data + output_audio_buffer.size;
++   for (int i = 0; i < origSamples; i++)
++      buffer[i] = Clamp16(audio[i]);
+    output_audio_buffer.size += origSamples;
+ }
+ 
+diff --git a/libretro/libretro_core_options.h b/libretro/libretro_core_options.h
+index 21a7c8f..04422e5 100644
+--- a/libretro/libretro_core_options.h
++++ b/libretro/libretro_core_options.h
+@@ -286,6 +286,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
+       },
+       "psp_2000_3000"
+    },
++#ifndef __EMSCRIPTEN__  // WebGL is the only one in a browser: Vulkan left a black screen.
+    {
+       "ppsspp_backend",
+       "Backend",
+@@ -307,6 +308,8 @@ struct retro_core_option_v2_definition option_defs_us[] = {
+       },
+       "auto"
+    },
++#endif
++#ifndef __EMSCRIPTEN__  // 13 FPS in the iOS simulator.
+    {
+       "ppsspp_software_rendering",
+       "Software Rendering",
+@@ -317,6 +320,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
+       BOOL_OPTIONS,
+       "disabled"
+    },
++#endif
+    {
+       "ppsspp_internal_resolution",
+       "Rendering Resolution",
+@@ -339,6 +343,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
+       },
+       "480x272"
+    },
++#ifndef __EMSCRIPTEN__  // Vulkan only.
+    {
+       "ppsspp_mulitsample_level",
+       "MSAA Antialiasing",
+@@ -355,6 +360,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
+       },
+       "Disabled"
+    },
++#endif
+    {
+       "ppsspp_cropto16x9",
+       "Crop to 16x9",
+@@ -655,6 +661,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
+       BOOL_OPTIONS,
+       "disabled"
+    },
++#ifndef __EMSCRIPTEN__  // Vulkan only.
+    {
+       "ppsspp_texture_shader",
+       "Texture Shader",
+@@ -671,6 +678,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
+       },
+       "disabled"
+    },
++#endif
+    {
+       "ppsspp_texture_anisotropic_filtering",
+       "Anisotropic Filtering",

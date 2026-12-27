@@ -1,0 +1,67 @@
+diff --git a/audio/audio_driver.c b/audio/audio_driver.c
+index a4a28cf..0936a82 100644
+--- a/audio/audio_driver.c
++++ b/audio/audio_driver.c
+@@ -445,6 +445,11 @@ bool audio_driver_find_driver(const char *audio_drv,
+  * @param is_slowmotion True if the core is currently running in slow motion.
+  * @param is_fastmotion True if the core is currently running in fast-forward.
+  **/
++/* Onoke: a room slows a device down a little, so that the others catch up. */
++static float onoke_net_speed = 1.0f;
++#include <emscripten.h>
++EMSCRIPTEN_KEEPALIVE void onoke_net_rate(float speed) { if (speed > 0.0f) onoke_net_speed = speed; }
++
+ static void audio_driver_flush(audio_driver_state_t *audio_st,
+       float slowmotion_ratio,
+       const int16_t *data, size_t samples,
+@@ -541,6 +546,9 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
+    if (is_slowmotion)
+       src_data.ratio       *= slowmotion_ratio;
+ 
++   /* Onoke: the game goes at the pace of its sound. */
++   src_data.ratio          /= onoke_net_speed;
++
+    if (is_fastforward && config_get_ptr()->bools.audio_fastforward_speedup)
+    {
+       const retro_time_t flush_time = cpu_features_get_time_usec();
+diff --git a/runloop.c b/runloop.c
+index 679517b..56ab291 100644
+--- a/runloop.c
++++ b/runloop.c
+@@ -5568,6 +5568,9 @@ static INLINE bool runloop_is_libretro_running(runloop_state_t* runloop_st, bool
+       &&    runloop_st->flags & RUNLOOP_FLAG_CORE_RUNNING);
+ }
+ 
++/* Onoke: how many play in the room, 0 without one (onoke_net.c of the core). */
++extern unsigned onoke_net_players(void);
++
+ static enum runloop_state_enum runloop_check_state(
+       input_driver_state_t *input_st,
+       audio_driver_state_t *audio_st,
+@@ -5643,6 +5646,15 @@ static enum runloop_state_enum runloop_check_state(
+ 
+    input_driver_collect_system_input(input_st, settings, &current_bits);
+ 
++   /* Onoke: in a room nobody goes faster, slower or back without the others. */
++   if (onoke_net_players())
++   {
++      unsigned key;
++      for (key = RARCH_RESET; key <= RARCH_FRAMEADVANCE; key++)
++         BIT256_CLEAR(current_bits, key);
++      BIT256_CLEAR(current_bits, RARCH_LOAD_STATE_KEY);
++   }
++
+ #ifdef HAVE_MENU
+    last_input                       = current_bits;
+    if (     menu_toggle_gamepad_combo != INPUT_COMBO_NONE
+@@ -7387,7 +7399,9 @@ int runloop_iterate(void)
+       /* Run Ahead Feature replaces the call to core_run in this loop */
+       bool want_runahead                = run_ahead_enabled
+             && (run_ahead_num_frames > 0)
+-            && (runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_AVAILABLE);
++            && (runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_AVAILABLE)
++            /* Onoke: each frame is played once in a room. */
++            && !onoke_net_players();
+ #ifdef HAVE_NETWORKING
+       want_runahead                     = want_runahead && !netplay_is_enabled;
+ #endif

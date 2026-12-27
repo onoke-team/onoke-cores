@@ -28,7 +28,8 @@
 DKA64  := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 CC     := $(DKA64)gcc
 LIBGCC := $(shell $(CC) -print-libgcc-file-name)
-PARTIAL := genesis_plus_gx_libretro_libnx.a
+NAME    ?= genesis_plus_gx
+PARTIAL := $(NAME)_libretro_libnx.a
 
 LRC := libretro/libretro-common
 
@@ -55,7 +56,7 @@ EXTRA_CFLAGS := -O2 -fPIC -ffunction-sections -fdata-sections \
   -DSWITCH=1 -D__SWITCH__ -DHAVE_LIBNX -D__LIBRETRO__ -DHAVE_STDINT_H \
   -I$(LRC)/include -I$(DEVKITPRO)/libnx/include
 
-genesis_plus_gx_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
+$(NAME)_libretro.so: $(PARTIAL) $(EXTRA_OBJS)
 	$(CC) -shared -fPIC -nostdlib \
 	  -Wl,--hash-style=sysv -Wl,--unresolved-symbols=ignore-all \
 	  -Wl,--whole-archive $(PARTIAL) -Wl,--no-whole-archive \
@@ -73,7 +74,7 @@ zstd_trace_stub.c:
 	@echo 'void ZSTD_trace_decompress_end(void* t){(void)t;}' >> $@
 
 $(PARTIAL): FORCE
-	$(MAKE) -f Makefile.libretro platform=libnx -j4
+	$(MAKE) -f Makefile.libretro platform=libnx TARGET_NAME=$(NAME) -j4
 
 FORCE:
 
@@ -81,7 +82,7 @@ FORCE:
 	$(CC) $(EXTRA_CFLAGS) -c $< -o $@
 
 clean:
-	$(MAKE) -f Makefile.libretro platform=libnx clean
-	rm -f $(EXTRA_OBJS) zstd_trace_stub.c genesis_plus_gx_libretro.so
+	$(MAKE) -f Makefile.libretro platform=libnx TARGET_NAME=$(NAME) clean
+	rm -f $(EXTRA_OBJS) zstd_trace_stub.c $(NAME)_libretro.so
 
 .PHONY: clean FORCE
