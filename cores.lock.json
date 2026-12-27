@@ -3,53 +3,6 @@
   "_readme": "What gets built, from which commit, with which recipe. See docs/DISTRIBUTION.md and tools/cores.py. Do not hand-edit a commit field without having built from it. `output` is the built file, and it may carry the path inside the core's tree (build-win/bin/Release/x.dll) when the build leaves it in a folder of its own: only its name is published. `dir` stays the source tree -- git, the patches and the pinned commit are read from there.",
   "cores": [
     {
-      "id": "vba_next",
-      "name": "VBA Next",
-      "systems": [
-        "Game Boy Advance"
-      ],
-      "switch": {
-        "origin": "source",
-        "repo": "https://github.com/libretro/vba-next.git",
-        "commit": "2b96fd3a77025f3083daf61126b1852d5e0eace7",
-        "date": "2026-07-21",
-        "dir": "extern/vba-next",
-        "patches": [],
-        "recipe": "make -f switch-so.mk -j4",
-        "output": "vba_next_libretro.so"
-      },
-      "windows": {
-        "origin": "source",
-        "repo": "https://github.com/libretro/vba-next.git",
-        "commit": "2b96fd3a77025f3083daf61126b1852d5e0eace7",
-        "date": "2026-07-21",
-        "dir": "extern/win/vba-next",
-        "patches": [],
-        "recipe": "make -f Makefile.libretro platform=win -j8",
-        "output": "vba_next_libretro.dll"
-      },
-      "macos": {
-        "origin": "source",
-        "repo": "https://github.com/libretro/vba-next.git",
-        "commit": "2b96fd3a77025f3083daf61126b1852d5e0eace7",
-        "date": "2026-07-21",
-        "dir": "extern/mac/vba-next",
-        "patches": [],
-        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -f Makefile.libretro platform=osx -j8",
-        "output": "vba_next_libretro.dylib"
-      },
-      "linux": {
-        "origin": "source",
-        "repo": "https://github.com/libretro/vba-next.git",
-        "commit": "2b96fd3a77025f3083daf61126b1852d5e0eace7",
-        "date": "2026-07-21",
-        "dir": "extern/linux/vba-next",
-        "patches": [],
-        "recipe": "make -f Makefile.libretro platform=unix -j$(nproc)",
-        "output": "vba_next_libretro.so"
-      }
-    },
-    {
       "id": "mupen64plus_next",
       "name": "Mupen64Plus-Next",
       "systems": [
@@ -111,6 +64,7 @@
       "systems": [
         "PlayStation"
       ],
+      "note": "Switch PS1 default; desktop platforms use Beetle PSX HW (mednafen_psx_hw).",
       "switch": {
         "origin": "source",
         "repo": "https://github.com/libretro/pcsx_rearmed.git",
@@ -120,36 +74,6 @@
         "patches": [],
         "recipe": "make -f switch-so.mk -j4",
         "output": "pcsx_rearmed_libretro.so"
-      },
-      "windows": {
-        "origin": "source",
-        "repo": "https://github.com/libretro/pcsx_rearmed.git",
-        "commit": "ba61a4fdee1f789e8012f205f1b63826667644fa",
-        "date": "2026-08-27",
-        "dir": "extern/win/pcsx_rearmed",
-        "patches": [],
-        "recipe": "make -f Makefile.libretro platform=win -j8",
-        "output": "pcsx_rearmed_libretro.dll"
-      },
-      "macos": {
-        "origin": "source",
-        "repo": "https://github.com/libretro/pcsx_rearmed.git",
-        "commit": "ba61a4fdee1f789e8012f205f1b63826667644fa",
-        "date": "2026-08-27",
-        "dir": "extern/mac/pcsx_rearmed",
-        "patches": [],
-        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make -f Makefile.libretro platform=osx -j8",
-        "output": "pcsx_rearmed_libretro.dylib"
-      },
-      "linux": {
-        "origin": "source",
-        "repo": "https://github.com/libretro/pcsx_rearmed.git",
-        "commit": "ba61a4fdee1f789e8012f205f1b63826667644fa",
-        "date": "2026-08-27",
-        "dir": "extern/linux/pcsx_rearmed",
-        "patches": [],
-        "recipe": "make -f Makefile.libretro platform=unix -j$(nproc)",
-        "output": "pcsx_rearmed_libretro.so"
       }
     },
     {
@@ -158,6 +82,7 @@
       "systems": [
         "Nintendo DS"
       ],
+      "note": "Switch DS core (ARM64 JIT); desktop platforms use melonds_online (WFC + Slot 2 + 2-8P wireless).",
       "switch": {
         "origin": "source",
         "repo": "https://github.com/libretro/melonDS.git",
@@ -168,36 +93,6 @@
           "patches/melonds/local-changes.patch"
         ],
         "recipe": "make -f switch-so.mk -j4",
-        "output": "melonds_libretro.so"
-      },
-      "windows": {
-        "origin": "source",
-        "repo": "https://github.com/libretro/melonDS.git",
-        "commit": "66b5d2634cd0a79030562811e6e05f5532f800ba",
-        "date": "2026-07-19",
-        "dir": "extern/win/melonds",
-        "patches": [],
-        "recipe": "make platform=win -j8",
-        "output": "melonds_libretro.dll"
-      },
-      "macos": {
-        "origin": "source",
-        "repo": "https://github.com/libretro/melonDS.git",
-        "commit": "66b5d2634cd0a79030562811e6e05f5532f800ba",
-        "date": "2026-07-19",
-        "dir": "extern/mac/melonds",
-        "patches": [],
-        "recipe": "MACOSX_DEPLOYMENT_TARGET=11.0 make platform=osx -j8",
-        "output": "melonds_libretro.dylib"
-      },
-      "linux": {
-        "origin": "source",
-        "repo": "https://github.com/libretro/melonDS.git",
-        "commit": "66b5d2634cd0a79030562811e6e05f5532f800ba",
-        "date": "2026-07-19",
-        "dir": "extern/linux/melonds",
-        "patches": [],
-        "recipe": "make platform=unix -j$(nproc)",
         "output": "melonds_libretro.so"
       }
     },
@@ -360,10 +255,10 @@
       },
       "windows": {
         "origin": "source",
-        "note": "Same pinned commit as macOS/Linux/Switch, built via CMake + Ninja in MSYS2 MINGW64 with static C/C++/winpthread runtimes so the DLL has zero non-system imports.",
+        "note": "Same pinned commit as macOS/Linux, built via CMake + Ninja in MSYS2 MINGW64 with static C/C++/winpthread runtimes so the DLL has zero non-system imports.",
         "repo": "https://github.com/hrydgard/ppsspp",
-        "commit": "2820fa946755f9d429dd4902aa806a2539b00fa2",
-        "date": "2026-09-02",
+        "commit": "29f0a23d470b160606fe0c25f0f663baa3b8d226",
+        "date": "2026-12-26",
         "dir": "extern/win/ppsspp",
         "patches": [],
         "submodules_recursive": true,
@@ -375,10 +270,10 @@
       },
       "macos": {
         "origin": "source",
-        "note": "Same pinned commit as Switch, built via CMake with -DLIBRETRO=ON and bundled deps (-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew) so the .dylib has zero Homebrew links. ffmpeg submodule skipped (USE_FFMPEG=OFF).",
+        "note": "Built via CMake with -DLIBRETRO=ON and bundled deps (-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew) so the .dylib has zero Homebrew links. ffmpeg submodule skipped (USE_FFMPEG=OFF).",
         "repo": "https://github.com/hrydgard/ppsspp",
-        "commit": "2820fa946755f9d429dd4902aa806a2539b00fa2",
-        "date": "2026-09-02",
+        "commit": "29f0a23d470b160606fe0c25f0f663baa3b8d226",
+        "date": "2026-12-26",
         "dir": "extern/mac/ppsspp",
         "patches": [],
         "submodules_recursive": true,
@@ -391,8 +286,8 @@
       "linux": {
         "origin": "source",
         "repo": "https://github.com/hrydgard/ppsspp",
-        "commit": "2820fa946755f9d429dd4902aa806a2539b00fa2",
-        "date": "2026-09-02",
+        "commit": "29f0a23d470b160606fe0c25f0f663baa3b8d226",
+        "date": "2026-12-26",
         "dir": "extern/linux/ppsspp",
         "patches": [],
         "submodules_recursive": true,
@@ -585,12 +480,13 @@
       "windows": {
         "origin": "source",
         "repo": "https://github.com/azahar-emu/azahar.git",
-        "commit": "26e608f6fa292b27cda0ae8c84e148d17600a5e6",
-        "date": "2026-09-09",
+        "commit": "303e667317e0835d6725b4bbde7d26685005edc0",
+        "date": "2026-12-26",
         "dir": "extern/win/azahar",
         "patches": [
           "patches/azahar/windows-mingw.patch",
-          "patches/azahar/windows-quiet-logging.patch"
+          "patches/azahar/windows-quiet-logging.patch",
+          "patches/azahar/async-shaders.patch"
         ],
         "submodules_recursive": true,
         "submodules_note": "git submodule update --init --recursive --depth 1 (dynarmic, sirit, libressl y el resto)",
@@ -602,8 +498,8 @@
         "origin": "source",
         "note": "Same repo and commit as Windows so both desktop platforms run the exact same 3DS core (including core/network ENet rooms for future online play). Uses bundled deps (-DUSE_SYSTEM_LIBS=OFF) to avoid Homebrew dylib dependencies.",
         "repo": "https://github.com/azahar-emu/azahar.git",
-        "commit": "26e608f6fa292b27cda0ae8c84e148d17600a5e6",
-        "date": "2026-09-09",
+        "commit": "303e667317e0835d6725b4bbde7d26685005edc0",
+        "date": "2026-12-26",
         "dir": "extern/mac/azahar",
         "patches": [
           "patches/azahar/windows-quiet-logging.patch",
@@ -616,8 +512,8 @@
       "linux": {
         "origin": "source",
         "repo": "https://github.com/azahar-emu/azahar.git",
-        "commit": "26e608f6fa292b27cda0ae8c84e148d17600a5e6",
-        "date": "2026-09-09",
+        "commit": "303e667317e0835d6725b4bbde7d26685005edc0",
+        "date": "2026-12-26",
         "dir": "extern/linux/azahar",
         "patches": [
           "patches/azahar/async-shaders.patch"

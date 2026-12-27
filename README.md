@@ -30,17 +30,16 @@ and browser players can join the same online rooms without desyncs.
 | Gambatte | Game Boy, Game Boy Color | yes | yes | yes | yes |
 | Genesis Plus GX | Mega Drive, Sega CD, Master System, Game Gear, SG-1000 | yes | yes | yes | yes |
 | Genesis Plus GX Online (`genesis_plus_gx_online`) | Mega Drive, Sega CD, Master System (online) | yes | yes | yes | yes |
-| melonDS | Nintendo DS | yes | yes | yes | yes |
+| melonDS | Nintendo DS | yes |  |  |  |
 | melonDS Online (`melonds_online` + `ds_alone`) | Nintendo DS (2–8P wireless + WFC) |  | yes | yes | yes |
 | mGBA | GBA, Game Boy, Game Boy Color | yes | yes | yes | yes |
 | mGBA Online (`mgba_online`) | GBA, Game Boy, Game Boy Color (Cable Link) | yes | yes | yes | yes |
 | Mupen64Plus-Next | Nintendo 64 | yes | yes | yes | yes |
 | Mupen64Plus-Next Online (`mupen64plus_next_online`) | Nintendo 64 (online) | untested | untested | yes | yes |
-| PCSX ReARMed | PlayStation | yes | yes | yes | yes |
+| PCSX ReARMed | PlayStation | yes |  |  |  |
 | PPSSPP | PlayStation Portable | untested | yes | yes | yes |
 | Snes9x | Super Nintendo | yes | yes | yes | yes |
 | Snes9x Online (`snes9x_online`) | Super Nintendo (online) | yes | yes | yes | yes |
-| VBA Next | Game Boy Advance | yes | yes | yes | yes |
 
 ## Web cores (`web/`)
 
