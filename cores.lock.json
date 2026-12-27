@@ -240,6 +240,10 @@
         "patches": [
           "patches/ppsspp/local-changes.patch"
         ],
+        "submodules_recursive": true,
+        "submodules_skip": [
+          "ffmpeg"
+        ],
         "submodules": [
           {
             "dir": "libretro/libretro-common",
