@@ -3125,7 +3125,7 @@ index ba31e8c..dd431c9 100644
      FlushVersion++;
      TimeAtLastFlushRequest = time(NULL);
 diff --git a/src/OpenGLSupport.cpp b/src/OpenGLSupport.cpp
-index 9df814b..c005960 100644
+index 9df814b..fc2d70d 100644
 --- a/src/OpenGLSupport.cpp
 +++ b/src/OpenGLSupport.cpp
 @@ -1,3 +1,22 @@
@@ -3151,11 +3151,12 @@ index 9df814b..c005960 100644
  /*
      Copyright 2016-2021 Arisotura
  
-@@ -17,16 +36,56 @@
+@@ -16,17 +35,57 @@
+     with melonDS. If not, see http://www.gnu.org/licenses/.
  */
  
- #include "OpenGLSupport.h"
 +#include <string>
+ #include "OpenGLSupport.h"
  
  
  namespace OpenGL
