@@ -362,7 +362,7 @@ new file mode 100644
 index 0000000..f010be2
 --- /dev/null
 +++ b/externals/switch-compat/src/oaknut_switch_jit.cpp
-@@ -0,0 +1,337 @@
+@@ -0,0 +1,330 @@
 +// Dual-alias W^X JIT allocator for Nintendo Switch (Horizon OS / libnx).
 +//
 +// Kept in a standalone .cpp file so <switch.h> (whose BIT(n) macro and u128 typedef
@@ -441,16 +441,14 @@ index 0000000..f010be2
 +    j->size = size;
 +    Result rc = jitCreate(&j->jit, size);
 +    if (R_FAILED(rc)) {
-+        std::printf("[JIT] jitCreate(%zu) FALLO rc=0x%x
-+", size, rc);
++        std::printf("[JIT] jitCreate(%zu) FALLO rc=0x%x\n", size, rc);
 +        return false;
 +    }
 +
 +    // Ensure the executable alias is mapped and Perm_Rx right away.
 +    rc = jitTransitionToExecutable(&j->jit);
 +    if (R_FAILED(rc)) {
-+        std::printf("[JIT] jitTransitionToExecutable inicial FALLO rc=0x%x
-+", rc);
++        std::printf("[JIT] jitTransitionToExecutable inicial FALLO rc=0x%x\n", rc);
 +        jitClose(&j->jit);
 +        return false;
 +    }
@@ -469,8 +467,7 @@ index 0000000..f010be2
 +        j->wptr = j->jit.rw_addr;
 +        j->dual_view = true;
 +        if (log_this) {
-+            std::printf("[JIT] %s dual-view CodeMemory rw=%p rx=%p (%zu bytes)
-+",
++            std::printf("[JIT] %s dual-view CodeMemory rw=%p rx=%p (%zu bytes)\n",
 +                        label ? label : "block", j->wptr, j->xptr, j->size);
 +        }
 +    } else {
@@ -493,16 +490,14 @@ index 0000000..f010be2
 +            j->dual_view = true;
 +            j->extra_rw_mapped = true;
 +            if (log_this) {
-+                std::printf("[JIT] %s dual-view CodeMemory+MapProcessMemory rw=%p rx=%p (%zu bytes)
-+",
++                std::printf("[JIT] %s dual-view CodeMemory+MapProcessMemory rw=%p rx=%p (%zu bytes)\n",
 +                            label ? label : "block", j->wptr, j->xptr, j->size);
 +            }
 +        } else {
 +            // Tier 3 fallback: single-view toggle through libnx jitTransition*.
 +            j->wptr = j->jit.rw_addr ? j->jit.rw_addr : j->jit.src_addr;
 +            j->dual_view = false;
-+            std::printf("[JIT] WARN %s dual-view fallback (map_rc=0x%x) rw=%p rx=%p (%zu bytes)
-+",
++            std::printf("[JIT] WARN %s dual-view fallback (map_rc=0x%x) rw=%p rx=%p (%zu bytes)\n",
 +                        label ? label : "block", map_rc, j->wptr, j->xptr, j->size);
 +        }
 +    }
@@ -660,8 +655,7 @@ index 0000000..f010be2
 +        static bool warned = false;
 +        if (!warned) {
 +            warned = true;
-+            std::printf("[JIT] jitTransitionToExecutable FALLO rc=0x%x
-+", rc);
++            std::printf("[JIT] jitTransitionToExecutable FALLO rc=0x%x\n", rc);
 +        }
 +    }
 +}
@@ -675,8 +669,7 @@ index 0000000..f010be2
 +        static bool warned = false;
 +        if (!warned) {
 +            warned = true;
-+            std::printf("[JIT] jitTransitionToWritable FALLO rc=0x%x
-+", rc);
++            std::printf("[JIT] jitTransitionToWritable FALLO rc=0x%x\n", rc);
 +        }
 +    }
 +}
