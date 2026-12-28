@@ -28,7 +28,7 @@ azahar_libretro.so: $(PARTIAL)
 	  -L$(PICLIB) \
 	  -Wl,--whole-archive $(PARTIAL) -Wl,--no-whole-archive \
 	  -Wl,--start-group $(DEPS) -Wl,--end-group \
-	  -lc -lm -lstdc++ -lsupc++ $(LIBGCC_PIC) \
+	  -lc -lm -lstdc++ -lsupc++ -latomic $(LIBGCC_PIC) \
 	  -o $@
 	@rm -f azahar.link.T
 	@$(STRIP) --strip-debug $@

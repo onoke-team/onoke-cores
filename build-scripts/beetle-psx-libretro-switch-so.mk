@@ -6,9 +6,9 @@
 #   make -f switch-so.mk -j4 NAME=mednafen_psx_hw_online HAVE_LIGHTREC=0
 # Output: mednafen_psx_hw_online_libretro.so -> sdmc:/switch/onoke/cores/
 #
-# Uses GLES3 hardware rendering (HAVE_OPENGL=1 GLES=1 GLES3=1) and defaults to
-# HAVE_LIGHTREC=0 for bit-for-bit cycle parity with web's WASM JIT. Pass HAVE_LIGHTREC=1
-# to test the ARM64 Lightrec dynarec on Switch.
+# Uses desktop OpenGL via libretro-common's switch/nx_glsym.h + glsym_gl.c (matching
+# Onoke's Switch GLAD/OpenGL context) and defaults to HAVE_LIGHTREC=0 for bit-for-bit
+# cycle parity with web's WASM JIT. Pass HAVE_LIGHTREC=1 to test Lightrec on Switch.
 
 DKA64         := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 CC            := $(DKA64)gcc
@@ -27,7 +27,7 @@ $(NAME)_libretro.so: $(PARTIAL)
 	@echo "OK -> $@ (copy to sdmc:/switch/onoke/cores/)"
 
 $(PARTIAL): FORCE
-	$(MAKE) platform=libnx TARGET_NAME=$(NAME) HAVE_OPENGL=1 GLES=1 GLES3=1 HAVE_VULKAN=0 HAVE_LIGHTREC=$(HAVE_LIGHTREC) BASKE_LIBRETRO_COMMON=1 -j4
+	$(MAKE) platform=libnx TARGET_NAME=$(NAME) HAVE_OPENGL=1 GLES=0 GLES3=0 HAVE_VULKAN=0 HAVE_LIGHTREC=$(HAVE_LIGHTREC) BASKE_LIBRETRO_COMMON=1 -j4
 
 FORCE:
 

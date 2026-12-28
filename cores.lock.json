@@ -461,7 +461,8 @@
         "date": "2026-12-27",
         "dir": "extern/online/beetle-psx-libretro",
         "patches": [
-          "patches/mednafen-psx-online/local-changes.patch"
+          "patches/mednafen-psx-online/local-changes.patch",
+          "patches/mednafen-psx-online/switch-glsym.patch"
         ],
         "recipe": "make -f switch-so.mk -j4 NAME=mednafen_psx_hw_online",
         "output": "mednafen_psx_hw_online_libretro.so",

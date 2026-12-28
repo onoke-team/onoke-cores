@@ -29,6 +29,7 @@ LRC := src/drivers/libretro/libretro-common
 EXTRA_SRCS := \
   $(LRC)/streams/file_stream.c \
   $(LRC)/streams/file_stream_transforms.c \
+  $(LRC)/streams/memory_stream.c \
   $(LRC)/vfs/vfs_implementation.c \
   $(LRC)/file/file_path.c \
   $(LRC)/file/file_path_io.c \
