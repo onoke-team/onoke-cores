@@ -30,7 +30,7 @@ $(NAME)_libretro.so:
 ds_alone.so: $(NAME)_libretro.so
 	$(MAKE) platform=libnx clean
 	$(MAKE) platform=libnx ONOKE_ALONE=1 HAVE_OPENGL=0 BASKE_LIBRETRO_COMMON=1 -j4
-	@printf '{\n  global: onoke_room_*;\n  local: *;\n};\n' > ds_alone.link.T
+	@printf '{\n  global: onoke_alone_*; onoke_room_*; onoke_slot2_*;\n  local: *;\n};\n' > ds_alone.link.T
 	$(CC) -shared -fPIC -nostdlib \
 	  -Wl,--hash-style=sysv -Wl,--unresolved-symbols=ignore-all \
 	  -Wl,--whole-archive $(ALONE_A) -Wl,--no-whole-archive \
