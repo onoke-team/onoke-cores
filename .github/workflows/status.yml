@@ -15,6 +15,11 @@ on:
 permissions:
   contents: write
 
+# Serialize runs so a burst of release asset uploads cannot race on `git push --force origin status`.
+concurrency:
+  group: status-branch
+  cancel-in-progress: false
+
 jobs:
   update-status:
     runs-on: ubuntu-latest
