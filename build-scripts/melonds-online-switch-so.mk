@@ -17,6 +17,7 @@ ALONE_A    := ds_alone_libnx.a
 LRC        := src/libretro/libretro-common
 ALONE_SRCS := \
   $(LRC)/compat/compat_strl.c \
+  $(LRC)/compat/compat_strcasestr.c \
   $(LRC)/compat/fopen_utf8.c \
   $(LRC)/compat/compat_posix_string.c \
   $(LRC)/encodings/encoding_utf.c \
