@@ -1,0 +1,86 @@
+diff --git a/Makefile.common b/Makefile.common
+index 980eb51..c7e2a10 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -137,8 +137,12 @@ endif
+ 
+ ifdef JIT_ARCH
+ SOURCES_CXX += $(MELON_DIR)/ARMJIT.cpp \
+                 $(MELON_DIR)/ARMJIT_Memory.cpp \
+                 $(MELON_DIR)/ARM_InstrInfo.cpp \
++                $(MELON_DIR)/ARMInterpreter.cpp \
++                $(MELON_DIR)/ARMInterpreter_ALU.cpp \
++                $(MELON_DIR)/ARMInterpreter_Branch.cpp \
++                $(MELON_DIR)/ARMInterpreter_LoadStore.cpp \
+ 		        $(MELON_DIR)/dolphin/CommonFuncs.cpp
+ 
+ DEFINES += -DJIT_ENABLED
+diff --git a/src/ARMJIT_A64/ARMJIT_Compiler.cpp b/src/ARMJIT_A64/ARMJIT_Compiler.cpp
+index 5941656..425e5d3 100644
+--- a/src/ARMJIT_A64/ARMJIT_Compiler.cpp
++++ b/src/ARMJIT_A64/ARMJIT_Compiler.cpp
+@@ -25,7 +25,17 @@
+ #ifdef __SWITCH__
+ #include <switch.h>
+ 
+-extern char __start__;
++// Query the dynamic .so's real base address so the JIT code block lands within AArch64
++// +-128 MB direct branch range without relying on libnx's static .nro __start__ symbol.
++static void nx_module_anchor(void) { }
++
++static u8* nx_module_base()
++{
++    MemoryInfo info = {0};
++    u32 pageInfo = 0;
++    svcQueryMemory(&info, &pageInfo, (u64)&nx_module_anchor);
++    return (u8*)info.addr;
++}
+ #else
+ #include <sys/mman.h>
+ #include <unistd.h>
+@@ -223,7 +233,7 @@ Compiler::Compiler()
+ #ifdef __SWITCH__
+     JitRWBase = aligned_alloc(0x1000, JitMemSize);
+ 
+-    JitRXStart = (u8*)&__start__ - JitMemSize - 0x1000;
++    JitRXStart = nx_module_base() - JitMemSize - 0x1000;
+     virtmemLock();
+     JitRWStart = virtmemFindAslr(JitMemSize, 0x1000);
+     MemoryInfo info = {0};
+diff --git a/src/dolphin/CommonFuncs.cpp b/src/dolphin/CommonFuncs.cpp
+index f85051d..e4c08f2 100644
+--- a/src/dolphin/CommonFuncs.cpp
++++ b/src/dolphin/CommonFuncs.cpp
+@@ -2,6 +2,10 @@
+ // Licensed under GPLv2+
+ // Refer to the license_dolphin.txt file included.
+ 
++#ifdef __SWITCH__
++#define _GNU_SOURCE
++#endif
++
+ #include <cstddef>
+ #include <cstring>
+ #include <errno.h>
+@@ -29,7 +33,10 @@ std::string LastStrerrorString()
+   // We check defines in order to figure out variant is in use, and we store the returned value
+   // to a variable so that we'll get a compile-time check that our assumption was correct.
+ 
+-#if defined(__GLIBC__) && (_GNU_SOURCE || (_POSIX_C_SOURCE < 200112L && _XOPEN_SOURCE < 600))
++#if defined(__SWITCH__)
++  const char* str = strerror_r(errno, error_message, BUFFER_SIZE);
++  return std::string(str);
++#elif defined(__GLIBC__) && (_GNU_SOURCE || (_POSIX_C_SOURCE < 200112L && _XOPEN_SOURCE < 600))
+   const char* str = strerror_r(errno, error_message, BUFFER_SIZE);
+   return std::string(str);
+ #else
+diff --git a/src/libretro/link.T b/src/libretro/link.T
+index e81ec1d..9a4c210 100644
+--- a/src/libretro/link.T
++++ b/src/libretro/link.T
+@@ -1,4 +1,4 @@
+ {
+-   global: retro_*; onoke_room_*; onoke_wfc_*; onoke_slot2_*;
++   global: retro_*; onoke_room_*; onoke_wfc_*; onoke_slot2_*; __libnx_exception_handler;
+    local: *;
+ };

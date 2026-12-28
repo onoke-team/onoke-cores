@@ -110,7 +110,8 @@
         "date": "2026-12-27",
         "dir": "extern/online/melonds-online",
         "patches": [
-          "patches/melonds-online/local-changes.patch"
+          "patches/melonds-online/local-changes.patch",
+          "patches/melonds-online/switch-jit.patch"
         ],
         "recipe": "make -f switch-so.mk -j4",
         "output": "melonds_online_libretro.so",
