@@ -3125,7 +3125,7 @@ index ba31e8c..dd431c9 100644
      FlushVersion++;
      TimeAtLastFlushRequest = time(NULL);
 diff --git a/src/OpenGLSupport.cpp b/src/OpenGLSupport.cpp
-index 9df814b..672f30c 100644
+index 9df814b..c005960 100644
 --- a/src/OpenGLSupport.cpp
 +++ b/src/OpenGLSupport.cpp
 @@ -1,3 +1,22 @@
@@ -3151,6 +3151,78 @@ index 9df814b..672f30c 100644
  /*
      Copyright 2016-2021 Arisotura
  
+@@ -17,16 +36,56 @@
+ */
+ 
+ #include "OpenGLSupport.h"
++#include <string>
+ 
+ 
+ namespace OpenGL
+ {
+ 
++#if !defined(HAVE_OPENGLES3) && !defined(__EMSCRIPTEN__)
++// WebGL2 / GLES3 shaders use "#version 300 es" + "precision highp ...;" headers which
++// strict Desktop OpenGL Core drivers (macOS 4.1, Mesa/Nouveau 4.3, Windows/Linux Core)
++// reject. Translate the header to GLSL 330 core when running on Desktop OpenGL.
++static std::string adaptShaderForDesktopGL(const char* src)
++{
++    std::string out;
++    out.reserve(strlen(src) + 32);
++    const char* p = src;
++    while (*p)
++    {
++        const char* nl = strchr(p, '\n');
++        const size_t n = nl ? static_cast<size_t>(nl - p + 1) : strlen(p);
++        if (n >= 15 && strncmp(p, "#version 300 es", 15) == 0)
++        {
++            out += "#version 330 core\n";
++        }
++        else if (n >= 10 && strncmp(p, "precision ", 10) == 0)
++        {
++            // Strip ES-only precision qualifiers (some desktop GLSL compilers reject
++            // "precision highp usampler2D;" / "isampler2D;").
++        }
++        else
++        {
++            out.append(p, n);
++        }
++        p += n;
++    }
++    return out;
++}
++#endif
++
+ bool BuildShaderProgram(const char* vs, const char* fs, GLuint* ids, const char* name)
+ {
+     int len;
+     int res;
+ 
++#if !defined(HAVE_OPENGLES3) && !defined(__EMSCRIPTEN__)
++    std::string vsDesk = adaptShaderForDesktopGL(vs);
++    std::string fsDesk = adaptShaderForDesktopGL(fs);
++    vs = vsDesk.c_str();
++    fs = fsDesk.c_str();
++#endif
++
+     ids[0] = glCreateShader(GL_VERTEX_SHADER);
+     len = strlen(vs);
+     glShaderSource(ids[0], 1, &vs, &len);
+@@ -64,9 +123,11 @@ bool BuildShaderProgram(const char* vs, const char* fs, GLuint* ids, const char*
+         //printf("shader source:\n--\n%s\n--\n", fs);
+         delete[] log;
+ 
+-        FILE* logf = fopen("shaderfail.log", "w");
+-        fwrite(fs, len+1, 1, logf);
+-        fclose(logf);
++        if (FILE* logf = fopen("shaderfail.log", "w"))
++        {
++            fwrite(fs, len+1, 1, logf);
++            fclose(logf);
++        }
+ 
+         glDeleteShader(ids[0]);
+         glDeleteShader(ids[1]);
 diff --git a/src/OpenGLSupport.h b/src/OpenGLSupport.h
 index 5110b9e..2546ba4 100644
 --- a/src/OpenGLSupport.h
@@ -5736,7 +5808,7 @@ index 5d710f8..39b53e5 100644
     {
        NDS::TouchScreen(state->touch_x, state->touch_y);
 diff --git a/src/libretro/libretro-common/glsm/glsm.c b/src/libretro/libretro-common/glsm/glsm.c
-index 310e858..fc1d386 100644
+index 310e858..7f73337 100644
 --- a/src/libretro/libretro-common/glsm/glsm.c
 +++ b/src/libretro/libretro-common/glsm/glsm.c
 @@ -1,3 +1,7 @@
@@ -5767,6 +5839,22 @@ index 310e858..fc1d386 100644
  }
  
  /*
+@@ -2679,11 +2685,15 @@ static void glsm_state_setup(void)
+    }
+ 
+    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &glsm_max_textures);
++   if (glsm_max_textures > 16)
++      glsm_max_textures = 16;
+ 
+    gl_state.bind_textures.ids           = (GLuint*)calloc(glsm_max_textures, sizeof(GLuint));
+ 
+    default_framebuffer                  = glsm_get_current_framebuffer();
+    gl_state.framebuf                    = default_framebuffer;
++   gl_state.program                     = 0;
++   gl_state.array_buffer                = 0;
+    gl_state.cullface.mode               = GL_BACK;
+    gl_state.frontface.mode              = GL_CCW;
+ 
 diff --git a/src/libretro/libretro-common/include/glsm/glsmsym.h b/src/libretro/libretro-common/include/glsm/glsmsym.h
 index aedf68e..660cdd5 100644
 --- a/src/libretro/libretro-common/include/glsm/glsmsym.h
@@ -7522,7 +7610,7 @@ index 0000000..f5c90e2
 +void onoke_wfc_set_dns(const char* ipv4);
 +}
 diff --git a/src/libretro/opengl.cpp b/src/libretro/opengl.cpp
-index 3806c75..2a5b99a 100644
+index 3806c75..59644cc 100644
 --- a/src/libretro/opengl.cpp
 +++ b/src/libretro/opengl.cpp
 @@ -1,4 +1,8 @@
@@ -7562,6 +7650,25 @@ index 3806c75..2a5b99a 100644
  
     glGenBuffers(1, &vbo);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
+@@ -98,14 +104,14 @@ static void context_reset(void)
+       return;
+ 
+    glsm_ctl(GLSM_CTL_STATE_BIND, NULL);
+-   setup_opengl();
++   const bool ok = setup_opengl();
+ 
+-   if(using_opengl)
++   if (ok && using_opengl)
+       GPU::InitRenderer(true);
+    glsm_ctl(GLSM_CTL_STATE_UNBIND, NULL);
+ 
+-   initialized_glsm = true;
+-   using_opengl = true;
++   initialized_glsm = ok;
++   using_opengl = ok;
+ }
+ 
+ static void context_destroy(void)
 @@ -132,9 +138,15 @@ bool initialize_opengl()
     glsm_ctx_params_t params = {0};
  
@@ -7573,7 +7680,8 @@ index 3806c75..2a5b99a 100644
 +#else
     params.context_type     = RETRO_HW_CONTEXT_OPENGL_CORE;
     params.major            = 3;
-    params.minor            = 1;
+-   params.minor            = 1;
++   params.minor            = 3;
 +#endif
     params.context_reset    = context_reset;
     params.context_destroy  = context_destroy;
@@ -7819,7 +7927,7 @@ index 98f2678..624f7aa 100644
           return LAN_PCap::RecvPacket(data);
        else
 diff --git a/src/libretro/shaders.h b/src/libretro/shaders.h
-index 5c89331..9e42718 100644
+index 5c89331..a4c0f46 100644
 --- a/src/libretro/shaders.h
 +++ b/src/libretro/shaders.h
 @@ -16,7 +16,12 @@
@@ -7836,16 +7944,27 @@ index 5c89331..9e42718 100644
  layout(std140) uniform uConfig
  {
      vec2 uScreenSize;
-@@ -31,7 +36,7 @@ void main()
+@@ -24,22 +29,27 @@ layout(std140) uniform uConfig
+     uint uFilterMode;
+     vec4 cursorPos;
+ };
+-in vec2 pos;
+-in vec2 texcoord;
++in vec2 vPosition;
++in vec2 vTexcoord;
+ smooth out vec2 fTexcoord;
+ void main()
  {
      vec4 fpos;
-     fpos.xy = ((pos * 2.0) / uScreenSize) - 1.0;
+-    fpos.xy = ((pos * 2.0) / uScreenSize) - 1.0;
 -    fpos.y *= -1;
++    fpos.xy = ((vPosition * 2.0) / uScreenSize) - 1.0;
 +    fpos.y *= -1.0;
      fpos.z = 0.0;
      fpos.w = 1.0;
      gl_Position = fpos;
-@@ -39,7 +44,12 @@ void main()
+-    fTexcoord = texcoord;
++    fTexcoord = vTexcoord;
  }
  )";
  
