@@ -1196,7 +1196,8 @@
         "date": "2026-12-27",
         "dir": "extern/online/mgba",
         "patches": [
-          "patches/mgba-online/local-changes.patch"
+          "patches/mgba-online/local-changes.patch",
+          "patches/mgba-online/switch.patch"
         ],
         "recipe": "./build-gba.sh extern/online/mgba mgba_online",
         "output": "mgba_online_libretro.so"

@@ -1,0 +1,15 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index dd134c9..8b3c142 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -242,6 +242,10 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+ 	list(APPEND OS_DEFINES ENABLE_VFS_FD)
+ 	list(APPEND CORE_VFS_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/util/vfs/vfs-fd.c ${CMAKE_CURRENT_SOURCE_DIR}/src/util/vfs/vfs-dirent.c)
+ 	list(APPEND OS_LIB idbfs.js)
++elseif(CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
++	add_definitions(-D_GNU_SOURCE)
++	list(APPEND OS_DEFINES ENABLE_VFS_FD)
++	list(APPEND CORE_VFS_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/util/vfs/vfs-fd.c)
+ elseif(UNIX)
+ 	set(USE_PTHREADS ON)
+ 
