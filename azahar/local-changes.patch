@@ -362,7 +362,7 @@ new file mode 100644
 index 0000000..f010be2
 --- /dev/null
 +++ b/externals/switch-compat/src/oaknut_switch_jit.cpp
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,337 @@
 +// Dual-alias W^X JIT allocator for Nintendo Switch (Horizon OS / libnx).
 +//
 +// Kept in a standalone .cpp file so <switch.h> (whose BIT(n) macro and u128 typedef
@@ -377,6 +377,11 @@ index 0000000..f010be2
 +//   - xptr: permanently RX (instructions executed here)
 +// Zero svcSetProcessMemoryPermission syscalls at runtime; only targeted per-block
 +// armDCacheFlush(wptr + off, size) + armICacheInvalidate(xptr + off, size).
++//
++// Small allocations (<= 256 KiB, e.g. SpinLockImpl and every PICA JitShader compiled
++// during 3D rendering) sub-allocate 4 KiB pages out of a single shared 16 MiB dual-view
++// arena instead of calling jitCreate() per shader, avoiding Horizon's per-process
++// CodeMemory handle/mapping limit and eliminating kernel SVC overhead per shader compile.
 +
 +#include <switch.h>
 +
@@ -384,6 +389,8 @@ index 0000000..f010be2
 +#include <cstdint>
 +#include <cstdio>
 +#include <cstdlib>
++#include <cstring>
++#include <mutex>
 +
 +struct OaknutNxJit {
 +    Jit jit{};
@@ -392,43 +399,66 @@ index 0000000..f010be2
 +    std::size_t size = 0;
 +    bool dual_view = false;
 +    bool extra_rw_mapped = false;
++    bool from_arena = false;
++    std::size_t arena_page = 0;
++    std::size_t arena_pages = 0;
 +    VirtmemReservation* rw_rv = nullptr;
 +};
 +
-+extern "C" {
++namespace {
 +
-+OaknutNxJit* oaknut_nx_jit_create(std::size_t size, void** out_wptr, void** out_xptr) {
-+    if (size == 0) {
-+        size = 0x1000;
-+    }
-+    size = (size + 0xFFFu) & ~std::size_t{0xFFFu};
++constexpr std::size_t kPageSize   = 0x1000;
++constexpr std::size_t kArenaPages = 4096;                     // 16 MiB shared shader/small JIT pool
++constexpr std::size_t kArenaBytes = kArenaPages * kPageSize;
++constexpr std::size_t kSmallLimit = 256 * 1024;               // <= 256 KiB -> shared arena
 +
-+    auto* j = static_cast<OaknutNxJit*>(std::calloc(1, sizeof(OaknutNxJit)));
-+    if (!j) {
-+        return nullptr;
++struct SmallArena {
++    std::mutex mtx;
++    OaknutNxJit backing{};
++    bool attempted = false;
++    bool ready = false;
++    std::size_t active_allocs = 0;
++    std::size_t search_hint = 0;
++    std::uint64_t used[kArenaPages / 64]{};
++
++    bool test_page(std::size_t p) const {
++        return (used[p >> 6] & (std::uint64_t{1} << (p & 63))) != 0;
 +    }
++    void set_page(std::size_t p) {
++        used[p >> 6] |= (std::uint64_t{1} << (p & 63));
++    }
++    void clear_page(std::size_t p) {
++        used[p >> 6] &= ~(std::uint64_t{1} << (p & 63));
++    }
++};
++
++SmallArena& small_arena() {
++    static SmallArena arena;
++    return arena;
++}
++
++bool create_backing(OaknutNxJit* j, std::size_t size, const char* label) {
 +    j->size = size;
-+
 +    Result rc = jitCreate(&j->jit, size);
 +    if (R_FAILED(rc)) {
-+        std::printf("[JIT] jitCreate(%zu) FALLO rc=0x%x\n", size, rc);
-+        std::free(j);
-+        return nullptr;
++        std::printf("[JIT] jitCreate(%zu) FALLO rc=0x%x
++", size, rc);
++        return false;
 +    }
 +
 +    // Ensure the executable alias is mapped and Perm_Rx right away.
 +    rc = jitTransitionToExecutable(&j->jit);
 +    if (R_FAILED(rc)) {
-+        std::printf("[JIT] jitTransitionToExecutable inicial FALLO rc=0x%x\n", rc);
++        std::printf("[JIT] jitTransitionToExecutable inicial FALLO rc=0x%x
++", rc);
 +        jitClose(&j->jit);
-+        std::free(j);
-+        return nullptr;
++        return false;
 +    }
 +
 +    j->xptr = j->jit.rx_addr;
 +
 +    static bool logged_small = false;
-+    const bool log_this = (size >= 1024 * 1024) || !logged_small;
++    const bool log_this = (label != nullptr) || (size >= 1024 * 1024) || !logged_small;
 +    if (size < 1024 * 1024) {
 +        logged_small = true;
 +    }
@@ -439,8 +469,9 @@ index 0000000..f010be2
 +        j->wptr = j->jit.rw_addr;
 +        j->dual_view = true;
 +        if (log_this) {
-+            std::printf("[JIT] dual-view CodeMemory rw=%p rx=%p (%zu bytes)\n",
-+                        j->wptr, j->xptr, j->size);
++            std::printf("[JIT] %s dual-view CodeMemory rw=%p rx=%p (%zu bytes)
++",
++                        label ? label : "block", j->wptr, j->xptr, j->size);
 +        }
 +    } else {
 +        // Tier 2: create a permanent RW mirror of rx_addr via svcMapProcessMemory
@@ -462,18 +493,131 @@ index 0000000..f010be2
 +            j->dual_view = true;
 +            j->extra_rw_mapped = true;
 +            if (log_this) {
-+                std::printf("[JIT] dual-view CodeMemory+MapProcessMemory rw=%p rx=%p (%zu bytes)\n",
-+                            j->wptr, j->xptr, j->size);
++                std::printf("[JIT] %s dual-view CodeMemory+MapProcessMemory rw=%p rx=%p (%zu bytes)
++",
++                            label ? label : "block", j->wptr, j->xptr, j->size);
 +            }
 +        } else {
 +            // Tier 3 fallback: single-view toggle through libnx jitTransition*.
 +            j->wptr = j->jit.rw_addr ? j->jit.rw_addr : j->jit.src_addr;
 +            j->dual_view = false;
-+            std::printf("[JIT] WARN dual-view fallback (map_rc=0x%x) rw=%p rx=%p (%zu bytes)\n",
-+                        map_rc, j->wptr, j->xptr, j->size);
++            std::printf("[JIT] WARN %s dual-view fallback (map_rc=0x%x) rw=%p rx=%p (%zu bytes)
++",
++                        label ? label : "block", map_rc, j->wptr, j->xptr, j->size);
++        }
++    }
++    return true;
++}
++
++void destroy_backing(OaknutNxJit* j) {
++    if (j->extra_rw_mapped && j->wptr != nullptr) {
++        virtmemLock();
++        svcUnmapProcessMemory(j->wptr, envGetOwnProcessHandle(),
++                              reinterpret_cast<u64>(j->xptr), j->size);
++        if (j->rw_rv != nullptr) {
++            virtmemRemoveReservation(j->rw_rv);
++            j->rw_rv = nullptr;
++        }
++        virtmemUnlock();
++        j->extra_rw_mapped = false;
++    }
++    jitClose(&j->jit);
++    j->wptr = nullptr;
++    j->xptr = nullptr;
++    j->size = 0;
++    j->dual_view = false;
++}
++
++bool arena_find_run(const SmallArena& a, std::size_t need, std::size_t& out_start) {
++    if (need == 0 || need > kArenaPages) {
++        return false;
++    }
++    auto scan = [&](std::size_t from, std::size_t to) -> bool {
++        std::size_t run = 0;
++        std::size_t start = from;
++        for (std::size_t p = from; p < to; ++p) {
++            if (!a.test_page(p)) {
++                if (run == 0) {
++                    start = p;
++                }
++                if (++run == need) {
++                    out_start = start;
++                    return true;
++                }
++            } else {
++                run = 0;
++            }
++        }
++        return false;
++    };
++    if (scan(a.search_hint, kArenaPages)) {
++        return true;
++    }
++    if (a.search_hint > 0 && scan(0, a.search_hint + need - 1 < kArenaPages ? a.search_hint + need - 1 : kArenaPages)) {
++        return true;
++    }
++    return false;
++}
++
++} // namespace
++
++extern "C" {
++
++OaknutNxJit* oaknut_nx_jit_create(std::size_t size, void** out_wptr, void** out_xptr) {
++    if (size == 0) {
++        size = kPageSize;
++    }
++    size = (size + (kPageSize - 1)) & ~(kPageSize - 1);
++
++    if (size <= kSmallLimit) {
++        SmallArena& a = small_arena();
++        std::lock_guard<std::mutex> lk(a.mtx);
++        if (!a.attempted) {
++            a.attempted = true;
++            std::memset(&a.backing, 0, sizeof(a.backing));
++            if (create_backing(&a.backing, kArenaBytes, "small-arena")) {
++                if (a.backing.dual_view) {
++                    a.ready = true;
++                } else {
++                    destroy_backing(&a.backing);
++                }
++            }
++        }
++        if (a.ready) {
++            const std::size_t need = size / kPageSize;
++            std::size_t start = 0;
++            if (arena_find_run(a, need, start)) {
++                auto* j = static_cast<OaknutNxJit*>(std::calloc(1, sizeof(OaknutNxJit)));
++                if (!j) {
++                    return nullptr;
++                }
++                for (std::size_t p = start; p < start + need; ++p) {
++                    a.set_page(p);
++                }
++                a.search_hint = (start + need) % kArenaPages;
++                ++a.active_allocs;
++                j->from_arena  = true;
++                j->arena_page  = start;
++                j->arena_pages = need;
++                j->wptr        = static_cast<char*>(a.backing.wptr) + start * kPageSize;
++                j->xptr        = static_cast<char*>(a.backing.xptr) + start * kPageSize;
++                j->size        = size;
++                j->dual_view   = true;
++                *out_wptr = j->wptr;
++                *out_xptr = j->xptr;
++                return j;
++            }
 +        }
 +    }
 +
++    auto* j = static_cast<OaknutNxJit*>(std::calloc(1, sizeof(OaknutNxJit)));
++    if (!j) {
++        return nullptr;
++    }
++    if (!create_backing(j, size, nullptr)) {
++        std::free(j);
++        return nullptr;
++    }
 +    *out_wptr = j->wptr;
 +    *out_xptr = j->xptr;
 +    return j;
@@ -483,16 +627,27 @@ index 0000000..f010be2
 +    if (!j) {
 +        return;
 +    }
-+    if (j->extra_rw_mapped && j->wptr != nullptr) {
-+        virtmemLock();
-+        svcUnmapProcessMemory(j->wptr, envGetOwnProcessHandle(),
-+                              reinterpret_cast<u64>(j->xptr), j->size);
-+        if (j->rw_rv != nullptr) {
-+            virtmemRemoveReservation(j->rw_rv);
++    if (j->from_arena) {
++        SmallArena& a = small_arena();
++        std::lock_guard<std::mutex> lk(a.mtx);
++        for (std::size_t p = j->arena_page; p < j->arena_page + j->arena_pages; ++p) {
++            if (p < kArenaPages) {
++                a.clear_page(p);
++            }
 +        }
-+        virtmemUnlock();
++        if (j->arena_page < a.search_hint) {
++            a.search_hint = j->arena_page;
++        }
++        if (a.active_allocs > 0 && --a.active_allocs == 0 && a.ready) {
++            destroy_backing(&a.backing);
++            a.ready = false;
++            a.attempted = false;
++            a.search_hint = 0;
++        }
++        std::free(j);
++        return;
 +    }
-+    jitClose(&j->jit);
++    destroy_backing(j);
 +    std::free(j);
 +}
 +
@@ -505,7 +660,8 @@ index 0000000..f010be2
 +        static bool warned = false;
 +        if (!warned) {
 +            warned = true;
-+            std::printf("[JIT] jitTransitionToExecutable FALLO rc=0x%x\n", rc);
++            std::printf("[JIT] jitTransitionToExecutable FALLO rc=0x%x
++", rc);
 +        }
 +    }
 +}
@@ -519,7 +675,8 @@ index 0000000..f010be2
 +        static bool warned = false;
 +        if (!warned) {
 +            warned = true;
-+            std::printf("[JIT] jitTransitionToWritable FALLO rc=0x%x\n", rc);
++            std::printf("[JIT] jitTransitionToWritable FALLO rc=0x%x
++", rc);
 +        }
 +    }
 +}

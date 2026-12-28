@@ -2,6 +2,15 @@ diff --git a/Makefile.common b/Makefile.common
 index 980eb51..c7e2a10 100644
 --- a/Makefile.common
 +++ b/Makefile.common
+@@ -102,7 +102,7 @@ INCFLAGS    += -I$(MELON_DIR)/teakra/include -I$(MELON_DIR)/teakra/src
+ 
+ ifeq ($(HAVE_OPENGL), 1)
+ SOURCES_C += $(CORE_DIR)/libretro-common/glsm/glsm.c
+-ifneq ($(STATIC_LINKING), 1)
++ifneq ($(and $(filter 1,$(STATIC_LINKING)),$(if $(BASKE_LIBRETRO_COMMON),,1)), 1)
+ SOURCES_C += $(CORE_DIR)/libretro-common/glsym/rglgen.c \
+              $(CORE_DIR)/libretro-common/glsym/glsym_gl.c
+ endif
 @@ -137,8 +137,12 @@ endif
  
  ifdef JIT_ARCH

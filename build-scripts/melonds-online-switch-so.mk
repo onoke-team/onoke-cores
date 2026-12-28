@@ -37,7 +37,7 @@ all: $(NAME)_libretro.so ds_alone.so
 
 $(NAME)_libretro.so:
 	$(MAKE) platform=libnx clean
-	$(MAKE) platform=libnx TARGET_NAME=$(NAME) HAVE_OPENGL=0 JIT_ARCH=aarch64 BASKE_LIBRETRO_COMMON=1 -j4
+	$(MAKE) platform=libnx TARGET_NAME=$(NAME) HAVE_OPENGL=1 JIT_ARCH=aarch64 BASKE_LIBRETRO_COMMON=1 -j4
 	$(CC) -shared -fPIC -nostdlib \
 	  -Wl,--hash-style=sysv -Wl,--unresolved-symbols=ignore-all \
 	  -Wl,--whole-archive $(PARTIAL) -Wl,--no-whole-archive \
