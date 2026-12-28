@@ -20,7 +20,11 @@ PARTIAL := build-nx/mgba_libretro.a
 
 # Keep the version script when present (upstream libretro/mgba); skip for trees
 # like mgba_online (thenick775/mgba) that also export onoke_gba_* symbols.
-VERSION_SCRIPT := $(if $(wildcard src/platform/libretro/link.T),-Wl,--version-script=src/platform/libretro/link.T,)
+ifneq ($(wildcard src/platform/libretro/link.T),)
+VERSION_SCRIPT := -Wl,--version-script=src/platform/libretro/link.T
+else
+VERSION_SCRIPT :=
+endif
 
 $(NAME)_libretro.so: $(PARTIAL)
 	$(CC) -shared -fPIC -nostdlib \
