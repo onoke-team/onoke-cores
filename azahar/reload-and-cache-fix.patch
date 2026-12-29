@@ -1,0 +1,51 @@
+diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+index d6537a6..3427e17 100644
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -663,6 +663,7 @@ bool retro_load_game(const struct retro_game_info* info) {
+     }
+ 
+     emu_instance->emu_window->UpdateLayout();
++    emu_instance->game_loaded = false;
+     emu_instance->first_run_loop = true;
+ 
+     switch (Settings::values.graphics_api.GetValue()) {
+@@ -737,9 +738,14 @@ bool retro_load_game(const struct retro_game_info* info) {
+     return true;
+ }
+ 
++std::optional<std::vector<u8>> savestate = {};
++
+ void retro_unload_game() {
+     LOG_DEBUG(Frontend, "Unloading game...");
+     Core::System::GetInstance().Shutdown();
++    emu_instance->game_loaded = false;
++    emu_instance->first_run_loop = true;
++    savestate.reset();
+     // The mode outlives retro_deinit() while the core stays loaded.
+     LibRetro::VideoViews::SetCurrentMode({});
+     emu_instance->views_status = ~0u;
+@@ -799,8 +805,6 @@ static bool DrainAsyncOperations(Core::System& system) {
+     return true;
+ }
+ 
+-std::optional<std::vector<u8>> savestate = {};
+-
+ size_t retro_serialize_size() {
+     auto& system = Core::System::GetInstance();
+     if (!system.IsPoweredOn())
+diff --git a/src/video_core/renderer_opengl/gl_shader_manager.cpp b/src/video_core/renderer_opengl/gl_shader_manager.cpp
+index 78b2b96..f9d654b 100644
+--- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
++++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
+@@ -681,8 +681,9 @@ void ShaderProgramManager::LoadDiskCache(const std::atomic_bool& stop_loading,
+                 return;
+             }
+             if (handle == 0) {
++                const auto& pcode = raw.GetProgramCode();
+                 LOG_ERROR(Frontend, "compilation from raw failed {:x} {:x}",
+-                          raw.GetProgramCode().at(0), raw.GetProgramCode().at(1));
++                          pcode.size() > 0 ? pcode[0] : 0u, pcode.size() > 1 ? pcode[1] : 0u);
+                 compilation_failed = true;
+                 return;
+             }

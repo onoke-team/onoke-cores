@@ -524,7 +524,8 @@
         "patches": [
           "patches/azahar/windows-quiet-logging.patch",
           "patches/azahar/async-shaders.patch",
-          "patches/azahar/local-changes.patch"
+          "patches/azahar/local-changes.patch",
+          "patches/azahar/reload-and-cache-fix.patch"
         ],
         "submodules_recursive": true,
         "submodules": [
@@ -566,7 +567,8 @@
         "patches": [
           "patches/azahar/windows-mingw.patch",
           "patches/azahar/windows-quiet-logging.patch",
-          "patches/azahar/async-shaders.patch"
+          "patches/azahar/async-shaders.patch",
+          "patches/azahar/reload-and-cache-fix.patch"
         ],
         "submodules_recursive": true,
         "submodules_note": "git submodule update --init --recursive --depth 1 (dynarmic, sirit, libressl y el resto)",
@@ -583,7 +585,8 @@
         "dir": "extern/mac/azahar",
         "patches": [
           "patches/azahar/windows-quiet-logging.patch",
-          "patches/azahar/async-shaders.patch"
+          "patches/azahar/async-shaders.patch",
+          "patches/azahar/reload-and-cache-fix.patch"
         ],
         "submodules_recursive": true,
         "recipe": "cmake -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DENABLE_LIBRETRO=ON -DENABLE_QT=OFF -DENABLE_SDL2=OFF -DENABLE_WEB_SERVICE=OFF -DENABLE_TESTS=OFF -DENABLE_CUBEB=OFF -DENABLE_LTO=OFF -DUSE_SYSTEM_LIBS=OFF -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew && ninja -C build-mac -j8 citra_libretro",
@@ -596,7 +599,8 @@
         "date": "2026-12-26",
         "dir": "extern/linux/azahar",
         "patches": [
-          "patches/azahar/async-shaders.patch"
+          "patches/azahar/async-shaders.patch",
+          "patches/azahar/reload-and-cache-fix.patch"
         ],
         "submodules_recursive": true,
         "recipe": "cmake -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_LIBRETRO=ON -DENABLE_QT=OFF -DENABLE_SDL2=OFF -DENABLE_WEB_SERVICE=OFF -DENABLE_ROOM=OFF && ninja -C build-linux citra_libretro",
